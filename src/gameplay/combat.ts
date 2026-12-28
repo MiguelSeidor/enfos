@@ -18,7 +18,7 @@ import type {
   UnitState,
   Vec2,
 } from '@/core/contracts';
-import { DamageType, Faction, UnitKind } from '@/core/contracts';
+import { DamageType, UnitKind } from '@/core/contracts';
 import {
   CombatKey,
   TerrainKey,
@@ -37,10 +37,16 @@ import { hasLineOfSight, isRanged } from './sight';
 /** Ticks a corpse lingers before its mesh is released. 30 Hz sim → ~1.6 s. */
 const CORPSE_TICKS = 48;
 
-/** Hostiles and heroes are mutually hostile; heroes never damage each other. */
+/**
+ * Quién puede hacer daño a quién. Es la única regla de bandos del juego: el
+ * golpe normal, las habilidades, las cartas y lo conjurado preguntan aquí.
+ *
+ * Hay tres: el equipo A, el equipo B y las oleadas, y cada uno es enemigo de
+ * los otros dos. Un héroe pega a los monstruos de cualquier lado y a los héroes
+ * del otro equipo, nunca a los del suyo.
+ */
 export function isHostileTo(a: UnitState, b: UnitState): boolean {
-  if (a.faction === Faction.Hostile) return b.faction !== Faction.Hostile;
-  return b.faction === Faction.Hostile;
+  return a.faction !== b.faction;
 }
 
 /** Lo que mide de radio el cuerpo de un monstruo corriente. */

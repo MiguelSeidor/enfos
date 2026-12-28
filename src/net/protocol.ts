@@ -20,7 +20,7 @@
  */
 
 /** Bumped whenever a message or the simulation changes incompatibly. */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /**
  * Seconds a disconnected player has to come back before forfeiting. The match

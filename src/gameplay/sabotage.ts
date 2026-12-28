@@ -186,9 +186,8 @@ export class SabotageModule implements GameModule {
    *   minions use — so they walk on toward that Core and never back up the way
    *   they came.
    * - **On your own half** they take your team's faction instead. `isHostileTo`
-   *   then has them fight the wave and ignore every hero on the field, yours
-   *   and the rival's, which is exactly "they will not hurt you or your
-   *   allies". They hold the ground they were put on rather than marching,
+   *   then has them fight the wave and the other team, heroes included, and
+   *   never you or your allies. They hold the ground they were put on rather than marching,
    *   because the lane only runs one way and a bodyguard that walks off to the
    *   enemy Core is not a bodyguard.
    *

@@ -84,13 +84,14 @@ import {
 import { LevelPanel } from '@/ui/levelPanel';
 import { DraftPanel } from '@/ui/draft';
 import { DraftShelf } from '@/ui/draftShelf';
+import { isHostileTo } from '@/gameplay/combat';
 import { draftCard } from '@/gameplay/draft';
 import { T1_STOCK, T2_STOCK, SUMMON_COOLDOWN, SUMMON_COST } from '@/economy/items';
 import type { ShopKind } from '@/economy/economy';
 import { landmark, type LandmarkKind } from '@/world/layout';
 import { runtimeOf } from '@/gameplay/units';
 import { TerrainKey, RenderKey, UiKey, CombatKey } from '@/core/services';
-import { UnitKind } from '@/core/contracts';
+import { UnitKind, type UnitState } from '@/core/contracts';
 import { unirCifras } from '@/ui/cifras';
 import {
   createUiRoot,
@@ -572,7 +573,7 @@ async function main(): Promise<void> {
    * be pointing at one thing and Escape has to cancel whichever it is.
    */
   let aiming:
-    | { kind: 'ability'; index: number; targeting: 'unit' | 'point' }
+    | { kind: 'ability'; index: number; targeting: 'unit' | 'point'; onAlly: boolean }
     | { kind: 'summon'; targeting: 'point' }
     | null = null;
   const targetingOverlay = new TargetingOverlay(scene, (x, z) => terrain.heightAt(x, z));
@@ -606,7 +607,7 @@ async function main(): Promise<void> {
       return;
     }
     setAttackMove(false);
-    aiming = { kind: 'ability', index, targeting: def.targeting };
+    aiming = { kind: 'ability', index, targeting: def.targeting, onAlly: def.targets === 'ally' };
     document.body.classList.add('is-aiming');
     // The circle has to be the one the hero actually has, or an ability that
     // grew with level is aimed with the ring it had at level 1.
@@ -977,6 +978,7 @@ async function main(): Promise<void> {
     sendCommand,
     {
       active: () => aiming?.targeting ?? null,
+      onAlly: () => aiming?.kind === 'ability' && aiming.onAlly,
       commit: commitAim,
       cancel: cancelAim,
     },
@@ -1910,7 +1912,7 @@ async function main(): Promise<void> {
 function aimLabel(a: AbilityDef): string | undefined {
   const m = (n: number): string => `${n.toLocaleString('es-ES')} m`;
   if (a.targeting === 'point') return `Área de ${m(a.radius)} · alcance ${m(a.range)}`;
-  if (a.targeting === 'unit') return `Sobre un enemigo · alcance ${m(a.range)}`;
+  if (a.targeting === 'unit') return `Sobre un ${a.targets === 'ally' ? 'aliado o tú' : 'enemigo'} · alcance ${m(a.range)}`;
   return undefined;
 }
 
@@ -2127,6 +2129,8 @@ function setupOrders(
   /** An aimed ability waiting for its target. */
   aim: {
     active: () => 'unit' | 'point' | null;
+    /** La habilidad armada va sobre alguien de tu equipo. */
+    onAlly: () => boolean;
     commit: (target: AbilityTarget) => void;
     cancel: () => void;
   },
@@ -2205,13 +2209,31 @@ function setupOrders(
     return out;
   };
 
+  /**
+   * Qué cuenta como blanco. Los héroes de tu equipo se saltan, y tú también,
+   * para que un clic en medio de la pelea no se quede en ellos; salvo con una
+   * habilidad que va sobre un aliado, que es justo a quien busca.
+   */
+  const clickable = (me: UnitState, unit: UnitState): boolean => {
+    if (aim.onAlly()) return !isHostileTo(me, unit);
+    return unit.kind !== UnitKind.Hero || isHostileTo(me, unit);
+  };
+
+  /** El blanco de una habilidad. A un aliado no se le marca en rojo. */
+  const aimAt = (id: number): void => {
+    if (!aim.onAlly()) setSelected(id);
+    aim.commit({ kind: 'unit', id });
+  };
+
   const pickUnit = (screenX: number, screenY: number): number | null => {
+    const mine = heroId();
+    const me = mine === null ? undefined : engine.ctx.match.units.get(mine);
     const render = engine.ctx.services.get(RenderKey);
     const terrain = engine.ctx.services.get(TerrainKey);
     let best: number | null = null;
     let bestScore = Infinity;
     for (const unit of engine.ctx.match.units.values()) {
-      if (!unit.alive || unit.kind === UnitKind.Hero) continue;
+      if (!unit.alive || (me && !clickable(me, unit))) continue;
 
       const ground = terrain.heightAt(unit.pos.x, unit.pos.z);
       // `radius` is the collision footprint; bodies are roughly 2.6× as tall
@@ -2312,8 +2334,7 @@ function setupOrders(
         // A miss keeps the spell armed: clicking beside a creep should not
         // cost the player the whole gesture.
         if (targetId === null) return;
-        setSelected(targetId);
-        aim.commit({ kind: 'unit', id: targetId });
+        aimAt(targetId);
         return;
       }
       const ground = pickGround(e.clientX, e.clientY);
@@ -2477,8 +2498,7 @@ function setupOrders(
           // A miss keeps the spell armed, same as with the mouse: a fat-finger
           // beside a creep must not cost the player the whole cast.
           if (targetId === null) return false;
-          setSelected(targetId);
-          aim.commit({ kind: 'unit', id: targetId });
+          aimAt(targetId);
           return true;
         }
         const point = pickGround(screenX, screenY);

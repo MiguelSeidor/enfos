@@ -5011,9 +5011,15 @@ export class DraftModule implements GameModule {
     }
 
     this.clearCharges(e.id);
-    if (this.state.has(e.id)) {
+    const downed = this.ctx.match.heroes.get(e.id);
+    if (downed) {
       const fallen = runtimeOf(e.id);
       if (fallen) fallen.ward = undefined;
+      // Un monstruo se va con lo que llevara encima. Un héroe vuelve: sin
+      // esto resucitaba clavado por el hielo del rival, y para siempre, porque
+      // la carga que lo tenía que soltar ya no existe.
+      this.writeFrost(downed, null);
+      this.writeRot(downed, null);
     }
 
     // Osario: a skeleton of the player's that dies takes the ring with it.

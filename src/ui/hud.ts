@@ -1760,7 +1760,7 @@ export class HudModule implements GameModule {
       this.opts.localTeam(),
       this.opts.pickedSummons?.() ?? [],
     );
-    this.minimap.refresh(this.match, this.lanes);
+    this.minimap.refresh(this.match, this.lanes, this.opts.localTeam());
   }
 
   update(dt: number): void {

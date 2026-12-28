@@ -18,6 +18,7 @@
 import type { EntityId, GameContext, GameModule } from '@/core/contracts';
 import type { EconomyModule } from '@/economy/economy';
 import type { AbilityModule } from './abilities';
+import { isHostileTo } from './combat';
 import type { MatchModule } from './match';
 import { heroOrders, issueOrder } from './movement';
 import type { ProgressionModule } from './progression';
@@ -94,10 +95,11 @@ export class CommandModule implements GameModule {
         issueOrder(hero.id, { kind: 'attackMove', pos: { x: cmd.pos.x, z: cmd.pos.z } });
         return;
       case 'attack': {
-        // Only something this hero may actually fight. A forged id pointing at
-        // a rival hero or at nothing is dropped rather than chased.
+        // Only something this hero may actually fight: a creep or the other
+        // team. A forged id pointing at a teammate or at nothing is dropped
+        // rather than chased.
         const target = this.ctx.match.units.get(cmd.targetId);
-        if (!target || target.team !== -1) return;
+        if (!target || !isHostileTo(hero, target)) return;
         issueOrder(hero.id, { kind: 'attack', targetId: cmd.targetId });
         return;
       }

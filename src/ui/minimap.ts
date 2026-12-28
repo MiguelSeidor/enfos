@@ -156,7 +156,7 @@ export class Minimap {
   }
 
   /** Draws lane, Core, units and the camera box. Called once per rendered frame. */
-  refresh(match: MatchState, lanes: Vec2[][]): void {
+  refresh(match: MatchState, lanes: Vec2[][], team = 0): void {
     const g = this.octx;
     g.clearRect(0, 0, SIZE, SIZE);
 
@@ -199,7 +199,8 @@ export class Minimap {
       }
       const p = this.toPixel(unit.pos.x, unit.pos.z);
       const boss = unit.kind === UnitKind.Boss;
-      g.fillStyle = unit.faction === Faction.Hostile ? (boss ? '#ff3b2f' : '#e0553f') : '#6fc44a';
+      const hostile = unit.faction === Faction.Hostile || unit.team !== team;
+      g.fillStyle = hostile ? (boss ? '#ff3b2f' : '#e0553f') : '#6fc44a';
       g.fillRect(p.px - (boss ? 2.5 : 1.5), p.py - (boss ? 2.5 : 1.5), boss ? 5 : 3, boss ? 5 : 3);
     }
     for (const id of heroes) {
@@ -207,10 +208,13 @@ export class Minimap {
       const p = this.toPixel(unit.pos.x, unit.pos.z);
       g.beginPath();
       g.arc(p.px, p.py, 3.6, 0, Math.PI * 2);
-      g.fillStyle = '#f0d089';
+      // Los tuyos en dorado; los del otro equipo en rojo y con borde claro, que
+      // si no se pierden entre los puntos de la oleada.
+      const rival = unit.team !== team;
+      g.fillStyle = rival ? '#ff4a36' : '#f0d089';
       g.fill();
       g.lineWidth = 1.2;
-      g.strokeStyle = '#3a2f14';
+      g.strokeStyle = rival ? '#ffe9d8' : '#3a2f14';
       g.stroke();
     }
 

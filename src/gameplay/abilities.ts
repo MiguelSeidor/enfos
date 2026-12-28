@@ -17,7 +17,7 @@
  */
 
 import type { EntityId, GameContext, GameModule, StatModifier, TeamId, UnitState, Vec2 } from '@/core/contracts';
-import { DamageType, Faction, UnitKind } from '@/core/contracts';
+import { DamageType, UnitKind } from '@/core/contracts';
 import {
   CombatKey,
   TerrainKey,
@@ -1410,7 +1410,7 @@ export class AbilityModule implements GameModule {
     if (!this.affordable(hero, ability)) return;
 
     if (ability.targeting !== 'self') {
-      const aim = this.aimPoint(target, ability);
+      const aim = this.aimPoint(hero, target, ability);
       if (!aim) {
         this.ctx.bus.emit('ui:notify', {
           text:
@@ -1445,7 +1445,7 @@ export class AbilityModule implements GameModule {
     for (const [heroId, cast] of this.pending) {
       const hero = this.ctx.match.heroes.get(heroId);
       const ability = hero ? this.abilitiesFor(hero.defId)[cast.index] : undefined;
-      const aim = ability ? this.aimPoint(cast.target, ability) : null;
+      const aim = hero && ability ? this.aimPoint(hero, cast.target, ability) : null;
       const current = heroOrders.get(heroId);
       // Cancelled by death, by the target dying, or by the player ordering
       // something else. An order that simply ended (arrived) still casts below.
@@ -1492,15 +1492,14 @@ export class AbilityModule implements GameModule {
   }
 
   /** Where an aimed ability lands, or null when the target is not valid for it. */
-  private aimPoint(target: AbilityTarget, ability: AbilityDef): Vec2 | null {
+  private aimPoint(hero: UnitState, target: AbilityTarget, ability: AbilityDef): Vec2 | null {
     if (ability.targeting === 'point') return target.kind === 'point' ? target.pos : null;
     if (ability.targeting === 'unit') {
       if (target.kind !== 'unit') return null;
       const unit = this.units.get(target.id);
       if (!unit || !unit.alive) return null;
       const wantsAlly = ability.targets === 'ally';
-      const hostile = unit.faction === Faction.Hostile;
-      return wantsAlly === hostile ? null : unit.pos;
+      return wantsAlly === isHostileTo(hero, unit) ? null : unit.pos;
     }
     return null;
   }
@@ -1618,7 +1617,7 @@ export class AbilityModule implements GameModule {
     }
 
     // Face what was aimed at, so the cast animation points the right way.
-    const aim = this.aimPoint(target, ability);
+    const aim = this.aimPoint(hero, target, ability);
     if (aim) hero.facing = angleTo(hero.pos, aim);
 
     this.lastTarget.set(heroId, target);

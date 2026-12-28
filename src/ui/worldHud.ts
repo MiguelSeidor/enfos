@@ -833,7 +833,8 @@ export class WorldHud {
       g.fillStyle = 'rgba(0,0,0,0.72)';
       g.fillRect(x - 1, y - 1, w + 2, h + 2);
 
-      const hostile = unit.faction === Faction.Hostile;
+      // El otro equipo va en rojo, como los monstruos: es a quien se pega.
+      const hostile = unit.faction === Faction.Hostile || unit.team !== this.observerTeam;
       g.fillStyle =
         unit.id === playerHeroId
           ? '#4ad06a'

@@ -13,6 +13,8 @@ o en línea (1v1, 2v2 y 3v3), sin descargas y sin cuenta.
   lo que no mates se acumula. Desde la 40 el descanso encoge y desde la 50 bajan Generales.
 - Jugando solo, ganas cuando no queda en pie ningún monstruo de la última oleada. En línea
   gana quien aguante más: si los dos pasan la 60, cada oleada es el doble de dura hasta que uno cae.
+- En línea también se pelea entre equipos: tus golpes y tus habilidades hacen daño a los
+  héroes del otro equipo, y los suyos a ti. A los de tu equipo, nunca.
 - Con lo que ganas matando compras objetos, libros y ayudas, o se lo haces pagar al rival:
   refuerzos, frenesí, una élite. Entre una convocatoria y la siguiente hay 15 segundos.
 - Al subir de nivel eliges carta: 84 cartas en cuatro ramas (fuego, hielo, rayo y veneno),
