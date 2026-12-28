@@ -11,7 +11,7 @@
  * with the balance table is worse than no card.
  */
 
-import { drawCrest, glyph, heroPortrait, heroPortraitFull, type IconId } from './icons';
+import { drawCrest, glyph, heroArtKey, heroPortrait, heroPortraitFull, type IconId } from './icons';
 
 export interface HeroCardAbility {
   key: string;
@@ -68,11 +68,15 @@ export class HeroSelect {
     simulate.className = 'menu-btn subtle';
     simulate.textContent = 'Simulador de habilidades';
     simulate.addEventListener('click', () => this.onSimulator?.(this.selected));
+    const look = document.createElement('button');
+    look.className = 'menu-btn subtle';
+    look.textContent = 'Cambiar colores';
+    look.addEventListener('click', () => this.onLook?.(this.selected));
     const back = document.createElement('button');
     back.className = 'menu-btn subtle';
     back.textContent = 'Volver';
     back.addEventListener('click', () => this.close());
-    actions.append(confirm, simulate, back);
+    actions.append(confirm, look, simulate, back);
     this.root.appendChild(actions);
   }
 
@@ -136,6 +140,16 @@ export class HeroSelect {
     node.addEventListener('click', () => this.select(card.id));
     return node;
   }
+
+  /** Cambia el retrato de una carta por el de esos colores. */
+  repaint(id: string, skin: string): void {
+    const img = this.root.querySelector<HTMLImageElement>(`[data-hero-id="${id}"] .hero-card-portrait-art`);
+    const art = heroPortraitFull(heroArtKey(id, skin));
+    if (img && art) img.src = art;
+  }
+
+  /** Piden los colores del héroe elegido. */
+  onLook: ((heroId: string) => void) | null = null;
 
   private select(id: string): void {
     this.selected = id;

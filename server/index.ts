@@ -38,6 +38,7 @@ import { creaWeb } from './web.ts';
 import {
   HASH_EVERY_TICKS,
   HERO_KEYS,
+  isSkin,
   PAUSES_PER_PLAYER,
   PAUSE_SECONDS,
   PROTOCOL_VERSION,
@@ -118,6 +119,7 @@ interface Member {
   client: Client;
   team: 0 | 1;
   hero: string | null;
+  skin: string;
   ready: boolean;
   slot: number;
   token: string;
@@ -236,7 +238,7 @@ function view(room: Room): RoomView {
     hostId: room.hostId,
     started: room.started,
     players: room.members.map(
-      (m): LobbyPlayer => ({ id: m.client.id, name: m.client.name, team: m.team, hero: m.hero, ready: m.ready }),
+      (m): LobbyPlayer => ({ id: m.client.id, name: m.client.name, team: m.team, hero: m.hero, skin: m.skin, ready: m.ready }),
     ),
   };
 }
@@ -369,6 +371,7 @@ function joinRoom(client: Client, room: Room): void {
     client,
     team: onTeam1 < onTeam0 ? 1 : 0,
     hero: null,
+    skin: '',
     ready: false,
     slot: -1,
     token: '',
@@ -392,7 +395,7 @@ function startMessage(room: Room, member: Member): ServerMessage {
     code: room.code,
     seed: room.seed,
     mode: room.mode,
-    players: room.members.map((m) => ({ slot: m.slot, team: m.team, heroKey: m.hero!, name: m.client.name })),
+    players: room.members.map((m) => ({ slot: m.slot, team: m.team, heroKey: m.hero!, name: m.client.name, skin: m.skin })),
     yourSlot: member.slot,
     token: member.token,
   };
@@ -665,6 +668,7 @@ function handle(client: Client, msg: ClientMessage): void {
       if (!room || !member || room.started) return;
       if (!HERO_KEYS.includes(msg.hero)) return;
       member.hero = msg.hero;
+      member.skin = isSkin(msg.skin) ? msg.skin : '';
       publishRoom(room);
       return;
     }

@@ -270,6 +270,9 @@ const PORTRAIT_ART: ReadonlySet<string> = new Set([
  * image or a grey box.
  */
 export function heroPortrait(heroId: string | undefined): string | null {
+  const own = plates.get(heroId ?? '');
+  if (own) return own.bust;
+  heroId = heroId?.split('|')[0];
   if (!PAINTED || !heroId || !PORTRAIT_ART.has(heroId)) return null;
   return `/portraits/portrait_${heroId}.png`;
 }
@@ -283,8 +286,27 @@ export function heroPortrait(heroId: string | undefined): string | null {
  * size of that slot a full figure is a smudge.
  */
 export function heroPortraitFull(heroId: string | undefined): string | null {
+  const own = plates.get(heroId ?? '');
+  if (own) return own.full;
+  heroId = heroId?.split('|')[0];
   if (!PAINTED || !heroId || !PORTRAIT_FULL.has(heroId)) return null;
   return `/portraits/fullbody_${heroId}.png`;
+}
+
+/**
+ * Retratos de héroes con otros colores, hechos en esta página por `HeroLook`.
+ *
+ * Se piden igual que los demás, con el héroe y sus colores en la misma clave. Si
+ * todavía no hay foto de esos colores sale la de serie.
+ */
+const plates = new Map<string, { bust: string; full: string }>();
+
+export function heroArtKey(heroId: string, skin: string | undefined): string {
+  return skin ? `${heroId}|${skin}` : heroId;
+}
+
+export function setHeroPlates(key: string, bust: string, full: string): void {
+  plates.set(key, { bust, full });
 }
 
 /** Read off `public/portraits` when this was wired, like the set above. */

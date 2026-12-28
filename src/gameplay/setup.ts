@@ -17,6 +17,8 @@ export interface PlayerSetup {
   team: TeamId;
   heroKey: string;
   name: string;
+  /** Los colores que lleva (`units/skins.ts`). Sólo para dibujarlo. */
+  skin?: string;
 }
 
 export interface MatchSetup {

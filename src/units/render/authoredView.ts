@@ -89,7 +89,7 @@ export class AuthoredView {
     seen: boolean;
   }[] = [];
 
-  constructor(source: AuthoredCharacter, scale = 1, phase = 0) {
+  constructor(source: AuthoredCharacter, scale = 1, phase = 0, materials: THREE.Material[] = source.materials) {
     // `SkeletonUtils.clone` is required rather than `Object3D.clone`: it rebuilds
     // the bone references so the copy drives its own skeleton. A plain clone
     // leaves every copy pointing at the original's bones, and the whole wave
@@ -105,6 +105,11 @@ export class AuthoredView {
       const s = o as THREE.SkinnedMesh;
       if (!s.isSkinnedMesh) return;
       if (!mesh) mesh = s;
+      // Los colores que haya elegido el jugador, por el orden en que venían.
+      if (materials !== source.materials) {
+        const suyo = (m: THREE.Material): THREE.Material => materials[source.materials.indexOf(m)] ?? m;
+        s.material = Array.isArray(s.material) ? s.material.map(suyo) : suyo(s.material);
+      }
       this.skins.push({ mesh: s, base: s.material });
       s.castShadow = true;
       s.receiveShadow = true;

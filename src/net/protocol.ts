@@ -20,7 +20,7 @@
  */
 
 /** Bumped whenever a message or the simulation changes incompatibly. */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /**
  * Seconds a disconnected player has to come back before forfeiting. The match
@@ -60,6 +60,15 @@ export type RoomMode = '1v1' | '2v2' | '3v3';
  */
 export const HERO_KEYS: readonly string[] = ['bulwark', 'oracle', 'talon', 'vesper'];
 
+/**
+ * Los colores de un héroe: vacío, o de uno a ocho trozos separados por puntos,
+ * cada uno un color o un guion. Los escribe otro jugador y acaban en la página de
+ * todos, así que el servidor no deja pasar nada que no sea exactamente esto.
+ */
+export function isSkin(v: unknown): v is string {
+  return typeof v === 'string' && (v === '' || /^(?:[0-9a-f]{6}|-)(?:\.(?:[0-9a-f]{6}|-)){0,7}$/.test(v));
+}
+
 export const ROOM_CAPACITY: Record<RoomMode, number> = { '1v1': 2, '2v2': 4, '3v3': 6 };
 
 export interface LobbyPlayer {
@@ -67,6 +76,8 @@ export interface LobbyPlayer {
   name: string;
   team: 0 | 1;
   hero: string | null;
+  /** Los colores que lleva. Ver `isSkin`. */
+  skin: string;
   ready: boolean;
 }
 
@@ -92,6 +103,7 @@ export interface StartPlayer {
   team: 0 | 1;
   heroKey: string;
   name: string;
+  skin: string;
 }
 
 /** A command as it travels: the slot is stamped by the server, never trusted from a client. */
@@ -129,7 +141,7 @@ export type ClientMessage =
   | { t: 'create'; mode: RoomMode }
   | { t: 'join'; code: string }
   | { t: 'leave' }
-  | { t: 'pick'; hero: string }
+  | { t: 'pick'; hero: string; skin?: string }
   /** Move to the other side of the lobby, while it has room. */
   | { t: 'team'; team: 0 | 1 }
   | { t: 'ready'; ready: boolean }

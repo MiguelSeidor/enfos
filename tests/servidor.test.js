@@ -326,3 +326,26 @@ test('que se vaya uno no les quita la partida a los demás', async () => {
   assert.equal(turnos(queda), antes, 'sigue corriendo una partida que ya ha terminado');
   cierra();
 });
+
+test('los colores de un jugador llegan a los demás, y sólo si son colores', async () => {
+  const a = await jugador('Ana');
+  const b = await jugador('Blas');
+  a.manda({ t: 'create', mode: '1v1' });
+  const sala = await a.hasta((m) => m.t === 'room' && m.room);
+  b.manda({ t: 'join', code: sala.room.code });
+  await b.hasta((m) => m.t === 'room' && m.room);
+  await espera(50);
+  const visto = async (skin) => {
+    a.recibe.length = 0;
+    b.manda({ t: 'pick', hero: 'talon', skin });
+    const { room } = await a.hasta((m) => m.t === 'room' && m.room);
+    return room.players.find((p) => p.name === 'Blas').skin;
+  };
+  assert.equal(await visto('b3202a.-.6fb4ff'), 'b3202a.-.6fb4ff');
+  for (const malo of ['<img src=x onerror=alert(1)>', 'red', 'b3202a;x', { a: 1 }, ['b3202a'], 'b3202a.'.repeat(60), undefined]) {
+    assert.equal(await visto(malo), '', String(JSON.stringify(malo)).slice(0, 40));
+  }
+  a.ws.close();
+  b.ws.close();
+  await enPie('colores inventados');
+});

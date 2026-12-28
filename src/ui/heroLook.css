@@ -1,0 +1,237 @@
+/* El selector de colores. Una tabla con dos hojas: el héroe y sus tintes. */
+
+.hero-look {
+  position: absolute;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(3, 5, 9, 0.8);
+  transition: opacity 200ms ease-out;
+}
+
+.hero-look.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.look-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  width: min(62rem, 100%);
+  height: min(38rem, 100%);
+  overflow: hidden;
+}
+
+.look-stage {
+  position: relative;
+  min-height: 0;
+  cursor: grab;
+  touch-action: none;
+  background:
+    radial-gradient(ellipse 46% 9% at 50% 86%, rgba(0, 0, 0, 0.6), transparent 72%),
+    radial-gradient(ellipse at 50% 44%, #4a443a 0%, #26221c 52%, #14120f 100%);
+  border-right: 1px solid var(--ui-edge);
+}
+.look-stage:active { cursor: grabbing; }
+
+.look-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.look-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0.8rem;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--ui-text-dim);
+  pointer-events: none;
+  transition: opacity 200ms ease-out;
+}
+.is-turned .look-hint { opacity: 0; }
+
+.look-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 1.1rem 1.2rem;
+  gap: 0.8rem;
+}
+
+.look-side h2 {
+  margin: 0;
+  font-family: var(--ui-display);
+  font-size: 1.3rem;
+  letter-spacing: 0.06em;
+  color: var(--ui-gold-bright);
+}
+
+.look-side h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ui-gold-text);
+}
+
+.look-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.look-packs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-bottom: 1.2rem;
+}
+
+.look-pack,
+.look-part,
+.look-own,
+.look-any {
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--ui-text);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--ui-edge);
+  border-radius: 3px;
+  cursor: pointer;
+  transition: border-color 140ms ease-out, transform 140ms ease-out;
+}
+
+.look-pack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.5rem;
+  text-align: left;
+}
+.look-pack b { font-weight: 500; }
+
+.look-stripe { display: flex; }
+.look-stripe i {
+  flex: 1;
+  min-width: 0.8rem;
+  height: 1.5rem;
+}
+.look-stripe i:first-child { border-radius: 2px 0 0 2px; }
+.look-stripe i:last-child { border-radius: 0 2px 2px 0; }
+
+.look-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.8rem;
+}
+
+.look-part {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.6rem;
+}
+.look-part i {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+}
+
+.look-swatches {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.look-swatch {
+  height: 2rem;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.6);
+  border-radius: 3px;
+  cursor: pointer;
+  transition: transform 140ms ease-out;
+}
+
+.look-any,
+.look-own {
+  grid-column: span 4;
+  min-height: 2.2rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.look-any input {
+  width: 1.9rem;
+  height: 1.4rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.look-pack.is-active,
+.look-part.is-active,
+.look-own.is-active {
+  border-color: var(--ui-gold);
+  box-shadow: inset 0 0 0 1px var(--ui-gold);
+}
+.look-swatch.is-active { box-shadow: 0 0 0 2px var(--ui-panel), 0 0 0 4px var(--ui-gold-bright); }
+
+.look-pack:active,
+.look-part:active,
+.look-own:active,
+.look-swatch:active { transform: scale(0.96); }
+
+.hero-look :focus-visible { outline: 2px solid var(--ui-gold-bright); outline-offset: 2px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .look-pack:hover:not(.is-active),
+  .look-part:hover:not(.is-active),
+  .look-own:hover:not(.is-active),
+  .look-any:hover { border-color: var(--ui-gold-dim); }
+}
+
+.look-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.look-actions .menu-btn { flex: 1 1 auto; min-width: 0; }
+
+/* A la izquierda, lejos de «Listo». */
+.lobby-look { margin-right: auto; }
+
+/* La tira de colores de cada jugador, en la sala. */
+.lobby-player .look-stripe { width: 4.5rem; }
+.lobby-player .look-stripe i { height: 0.7rem; min-width: 0; }
+
+/* El teléfono tumbado: el héroe más estrecho y todo un punto más junto. */
+@media (max-height: 520px) {
+  .hero-look { padding: 0.4rem; }
+  .look-panel { grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr); }
+  .look-side { padding: 0.6rem 0.8rem; gap: 0.4rem; }
+  .look-side h2 { font-size: 1.05rem; }
+  .look-stripe i { height: 0.9rem; }
+  .look-packs { margin-bottom: 0.8rem; }
+}
+
+/* Y de pie: uno encima del otro. */
+@media (max-width: 640px) and (orientation: portrait) {
+  .look-panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: 38% minmax(0, 1fr); height: 100%; }
+  .look-stage { border-right: 0; border-bottom: 1px solid var(--ui-edge); }
+}
+
+@media (pointer: coarse) {
+  .look-part, .look-any, .look-own, .look-swatch { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-look, .look-pack, .look-part, .look-swatch, .look-own { transition: none; }
+}

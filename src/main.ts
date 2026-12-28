@@ -57,6 +57,9 @@ import type { NetSession } from '@/net/session';
 import { TargetingOverlay } from '@/ui/targeting';
 import { installWorldGestures, prefersReducedMotion } from '@/ui/touch';
 import { Lobby } from '@/ui/lobby';
+import { HeroLook } from '@/ui/heroLook';
+import { heroArtKey } from '@/ui/icons';
+import { miSkin } from '@/units/skins';
 import { HERO_KEYS, type WaitingPlayer } from '@/net/protocol';
 import { loadResume, clearResume, markResync } from '@/net/resume';
 import { NetOverlay } from '@/ui/netOverlay';
@@ -444,9 +447,20 @@ async function main(): Promise<void> {
     commands.book(commands.nextTick, [{ slot: m.setup.localSlot, cmd }]);
   };
 
+  /**
+   * Los colores de cada jugador, por su asiento. Fuera de la simulación a
+   * propósito: dos ordenadores tienen que hacer las mismas cuentas aunque uno
+   * no haya podido pintar al otro.
+   */
+  const skins = new Map<string, string>();
+
   // Registration order does not matter; Engine sorts by `order`.
   for (const module of createWorldModules()) engine.add(module);
-  for (const module of createUnitModules(showcase, () => gameplay?.match.localTeam ?? 0)) {
+  for (const module of createUnitModules(
+    showcase,
+    () => gameplay?.match.localTeam ?? 0,
+    (hero) => skins.get(hero.ownerId) ?? '',
+  )) {
     engine.add(module);
   }
   for (const module of createVfxModules()) engine.add(module);
@@ -1036,7 +1050,7 @@ async function main(): Promise<void> {
       if (!h) return;
       const def = HEROES[h.defId];
       hudModel.heroName = def ? `${def.name}, ${def.title}` : h.defId;
-      hudModel.heroArt = h.defId;
+      hudModel.heroArt = heroArtKey(h.defId, skins.get(h.ownerId));
       hudModel.invocations = gameplay.invocations.status(h.id);
       hudModel.level = h.level;
       hudModel.health = Math.max(0, h.health);
@@ -1077,7 +1091,7 @@ async function main(): Promise<void> {
         hudModel.allies.push({
           id: mate.id,
           name: mateDef ? mateDef.name : mate.defId,
-          art: mate.defId,
+          art: heroArtKey(mate.defId, skins.get(mate.ownerId)),
           health: Math.max(0, mate.health),
           maxHealth: mate.stats.maxHealth,
           alive: mate.alive,
@@ -1362,6 +1376,12 @@ async function main(): Promise<void> {
   const startMatch = async (arg: string | MatchSetup, session: NetSession | null = null): Promise<void> => {
     if (gameplay) return;
     const setup = typeof arg === 'string' ? soloSetup(HEROES[arg] ? arg : 'bulwark', rollSeed()) : arg;
+    for (const p of setup.players) {
+      const skin = (setup.online ? p.skin : p.slot === setup.localSlot ? miSkin(p.heroKey) : '') ?? '';
+      skins.set(`slot:${p.slot}`, skin);
+      heroLook.retrata(p.heroKey, skin);
+    }
+    heroLook.cierraEscena();
     engine.setStepLimit(0);
     engine.resetSimulation(setup.seed);
     match.mode = setup.mode;
@@ -1661,6 +1681,13 @@ async function main(): Promise<void> {
   heroSelect.root.classList.add('is-hidden');
   uiRoot.appendChild(heroSelect.root);
 
+  const heroLook = new HeroLook((id) => heroCards.find((c) => c.id === id)?.name ?? id);
+  heroSelect.onLook = (heroId) => heroLook.open(heroId);
+  heroLook.onChange = (hero, skin) => {
+    heroSelect.repaint(hero, skin);
+    lobby.skinChanged(hero);
+  };
+
   // The planner. Built once and kept: a plan the player was halfway through is
   // still there when they open it again, which is most of what makes it worth
   // opening at all.
@@ -1737,8 +1764,10 @@ async function main(): Promise<void> {
       void startMatch(setup, session);
     },
     onBack: () => title.setHidden(false),
+    onLook: (hero) => heroLook.open(hero),
   });
   uiRoot.appendChild(lobby.root);
+  uiRoot.appendChild(heroLook.root);
 
   const title = new TitleScreen(TITLE, SUBTITLE, VERSION);
   title.on('online', () => {
@@ -1749,6 +1778,11 @@ async function main(): Promise<void> {
     // The title has to step aside, not just sit behind: both screens are full
     // -bleed overlays and the menu would otherwise render over the hero cards.
     title.setHidden(true);
+    for (const { id } of heroCards) {
+      const skin = miSkin(id);
+      heroLook.retrata(id, skin);
+      heroSelect.repaint(id, skin);
+    }
     void heroSelect.open().then((chosen) => startMatch(duo ? duoSetup(chosen, rollSeed()) : chosen));
   });
   title.on('options', () => {

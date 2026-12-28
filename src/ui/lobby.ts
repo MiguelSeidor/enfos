@@ -17,6 +17,8 @@ import { clearResume, saveResume, type ResumeInfo } from '@/net/resume';
 import { ROOM_CAPACITY, type LobbyPlayer, type RoomMode, type RoomSummary, type RoomView, type ServerMessage } from '@/net/protocol';
 import type { MatchSetup } from '@/gameplay/setup';
 import type { HeroCard } from './heroSelect';
+import { gotasDe } from './heroLook';
+import { miSkin } from '@/units/skins';
 import './lobby.css';
 
 const NAME_KEY = 'nucleo-eterno.name.v1';
@@ -25,6 +27,8 @@ export interface LobbyCallbacks {
   /** The server started the match. */
   onStart: (setup: MatchSetup, session: NetSession) => void;
   onBack: () => void;
+  /** Abrir los colores del héroe elegido. */
+  onLook: (hero: string) => void;
 }
 
 export class Lobby {
@@ -149,7 +153,7 @@ export class Lobby {
         const setup: MatchSetup = {
           seed: msg.seed,
           mode: msg.mode,
-          players: msg.players.map((p) => ({ slot: p.slot, team: p.team, heroKey: p.heroKey, name: p.name })),
+          players: msg.players.map((p) => ({ slot: p.slot, team: p.team, heroKey: p.heroKey, name: p.name, skin: p.skin })),
           localSlot: msg.yourSlot,
           online: true,
         };
@@ -319,7 +323,7 @@ export class Lobby {
       const heroes = document.createElement('div');
       heroes.className = 'lobby-heroes';
       for (const card of this.heroes) {
-        const pick = button('', 'lobby-hero', () => this.client.send({ t: 'pick', hero: card.id }));
+        const pick = button('', 'lobby-hero', () => this.pick(card.id));
         pick.classList.toggle('is-active', me.hero === card.id);
         pick.innerHTML = `<b>${escape(card.name)}</b><span>${escape(card.role)}</span>`;
         heroes.appendChild(pick);
@@ -330,6 +334,10 @@ export class Lobby {
     const foot = document.createElement('div');
     foot.className = 'lobby-foot';
     if (me) {
+      const hero = me.hero;
+      if (hero && !me.ready) {
+        foot.appendChild(button('Cambiar colores', 'lobby-look subtle', () => this.callbacks.onLook(hero)));
+      }
       const ready = button(me.ready ? 'Cancelar listo' : 'Listo', me.ready ? '' : 'lobby-primary', () =>
         this.client.send({ t: 'ready', ready: !me.ready }),
       );
@@ -351,6 +359,16 @@ export class Lobby {
     this.body.appendChild(hint);
   }
 
+  private pick(hero: string): void {
+    this.client.send({ t: 'pick', hero, skin: miSkin(hero) });
+  }
+
+  /** Han cambiado los colores de un héroe: si es el mío, que lo sepa la sala. */
+  skinChanged(hero: string): void {
+    const me = this.room?.players.find((p) => p.id === this.client.id);
+    if (me?.hero === hero) this.pick(hero);
+  }
+
   private playerRow(p: LobbyPlayer, room: RoomView): HTMLElement {
     const el = document.createElement('div');
     el.className = 'lobby-player';
@@ -360,6 +378,7 @@ export class Lobby {
     el.innerHTML =
       `<b>${escape(p.name)}${p.id === room.hostId ? ' <em>anfitrión</em>' : ''}</b>` +
       `<span>${escape(hero)}</span><i>${p.ready ? 'Listo' : ''}</i>`;
+    if (p.hero) el.insertBefore(gotasDe(p.hero, p.skin), el.lastElementChild);
     return el;
   }
 }

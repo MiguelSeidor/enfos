@@ -21,11 +21,12 @@
  */
 
 import * as THREE from 'three';
-import type { GameContext, GameModule, EntityId, UnitState, VisualDescriptor } from '@/core/contracts';
+import type { GameContext, GameModule, EntityId, HeroState, UnitState, VisualDescriptor } from '@/core/contracts';
 import { TerrainKey, UnitViewKey, type TerrainService, type UnitViewService } from '@/core/services';
 import { buildCharacter, getCharacter, type CharacterDef } from './catalog';
 import { HeroView } from './render/heroView';
 import { AuthoredView } from './render/authoredView';
+import { materialesPintados } from './render/skinPaint';
 import { CreepBatch, makeVatGeometry } from './render/creepBatch';
 import { bakeVat } from './anim/vat';
 import { bakeImportedVat } from './anim/vatImported';
@@ -88,7 +89,11 @@ export class UnitViewModule implements GameModule {
    * A callback rather than a value because the modules are built before a
    * match exists.
    */
-  constructor(private readonly localTeam: () => number = () => 0) {}
+  constructor(
+    private readonly localTeam: () => number = () => 0,
+    /** Los colores que ha elegido el dueño de ese héroe; vacío, los de serie. */
+    private readonly skinOf: (hero: HeroState) => string = () => '',
+  ) {}
 
   readonly id = 'unitView';
   readonly order = 800;
@@ -187,7 +192,13 @@ export class UnitViewModule implements GameModule {
     // through to the batch or the procedural build exactly as before.
     const authoredSource = getAuthored(def.id);
     if (authoredSource) {
-      const view = new AuthoredView(authoredSource, record.scale, (unit.id % 13) / 13);
+      const skin = def.kind === 'hero' ? this.skinOf(unit as HeroState) : '';
+      const view = new AuthoredView(
+        authoredSource,
+        record.scale,
+        (unit.id % 13) / 13,
+        skin ? materialesPintados(unit.defId, skin, authoredSource) : undefined,
+      );
       view.group.position.set(unit.pos.x, this.terrain.heightAt(unit.pos.x, unit.pos.z), unit.pos.z);
       view.group.rotation.y = unit.facing;
       this.root.add(view.group);
