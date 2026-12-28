@@ -278,7 +278,7 @@ export class Lobby {
     }
     for (const r of this.rooms) {
       const item = button('', 'lobby-room', () => this.client.send({ t: 'join', code: r.code }));
-      item.innerHTML = `<b>${escape(r.host)}</b><span>${r.mode} · ${r.players}/${r.capacity}</span><code>${r.code}</code>`;
+      item.innerHTML = `<b>${escape(r.host)}</b><span>${escape(r.mode)} · ${Number(r.players)}/${Number(r.capacity)}</span><code>${escape(r.code)}</code>`;
       list.appendChild(item);
     }
   }
@@ -289,7 +289,7 @@ export class Lobby {
 
     const codeBox = document.createElement('div');
     codeBox.className = 'lobby-codebox';
-    codeBox.innerHTML = `<span>Código de sala</span><b>${room.code}</b><i>Compártelo con el resto</i>`;
+    codeBox.innerHTML = `<span>Código de sala</span><b>${escape(room.code)}</b><i>Compártelo con el resto</i>`;
     this.body.appendChild(codeBox);
 
     const teams = document.createElement('div');

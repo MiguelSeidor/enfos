@@ -11,6 +11,8 @@
  * the stored state and the live state are never allowed to disagree.
  */
 
+import type { RenderService } from '@/core/services';
+import { TIERS, isTier } from '@/render/governor';
 import { defaultQualityTier, type QualityTier } from '@/render/renderer';
 import './options.css';
 
@@ -18,10 +20,15 @@ const STORAGE_KEY = 'nucleo-eterno.settings.v1';
 
 export interface Settings {
   quality: QualityTier;
+  /** Deja que el juego baje la calidad un rato cuando va a tirones. */
+  autoQuality: boolean;
   edgeScroll: boolean;
   panSpeed: number;
   minimap: boolean;
   damageNumbers: boolean;
+  /** Menos partículas; los avisos, radios y haces no se tocan. */
+  effects: 'full' | 'reduced';
+  cameraShake: boolean;
   masterVolume: number;
   sfxVolume: number;
   ambientVolume: number;
@@ -38,10 +45,13 @@ export interface Settings {
 function defaults(): Settings {
   return {
     quality: defaultQualityTier(),
+    autoQuality: true,
     edgeScroll: true,
     panSpeed: 0.85,
     minimap: true,
     damageNumbers: true,
+    effects: 'full',
+    cameraShake: true,
     masterVolume: 0.8,
     sfxVolume: 1,
     ambientVolume: 0.6,
@@ -56,17 +66,44 @@ const QUALITY_LABELS: Record<QualityTier, string> = {
   ultra: 'Ultra',
 };
 
+/** Lo que puede valer cada número. Fuera de ahí se ajusta al extremo. */
+const RANGES: Partial<Record<keyof Settings, readonly [number, number]>> = {
+  panSpeed: [0.35, 1.8],
+  masterVolume: [0, 1],
+  sfxVolume: [0, 1],
+  ambientVolume: [0, 1],
+  musicVolume: [0, 1],
+};
+
 export function loadSettings(): Settings {
+  const out = defaults();
+  let stored: Record<string, unknown>;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults();
-    const parsed = JSON.parse(raw) as Partial<Settings>;
-    // Merge rather than trust: a stored blob from an older build is missing
-    // keys, and a missing key must fall back to the default, not to undefined.
-    return { ...defaults(), ...parsed };
+    const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
+    if (typeof parsed !== 'object' || parsed === null) return out;
+    stored = parsed as Record<string, unknown>;
   } catch {
-    return defaults();
+    return out;
   }
+  // One by one, and only what still means something. A stored blob from another
+  // build is missing keys or carries values that no longer exist, and a quality
+  // the renderer does not know stopped the game from starting at all.
+  const target = out as unknown as Record<string, unknown>;
+  for (const key of Object.keys(out) as (keyof Settings)[]) {
+    if (!Object.hasOwn(stored, key)) continue;
+    const value = stored[key];
+    if (key === 'quality') {
+      if (isTier(value)) out.quality = value;
+    } else if (key === 'effects') {
+      if (value === 'full' || value === 'reduced') out.effects = value;
+    } else if (typeof out[key] === 'boolean') {
+      if (typeof value === 'boolean') target[key] = value;
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      const [min, max] = RANGES[key]!;
+      target[key] = Math.min(max, Math.max(min, value));
+    }
+  }
+  return out;
 }
 
 function saveSettings(settings: Settings): void {
@@ -80,11 +117,17 @@ function saveSettings(settings: Settings): void {
 export class OptionsPanel {
   readonly root: HTMLElement;
   private readonly settings: Settings;
-  /** Called whenever a value changes, and once at boot. */
-  private readonly onApply: (s: Settings) => void;
+  /** Called whenever a value changes, saying which, and once at boot without it. */
+  private readonly onApply: (s: Settings, changed?: keyof Settings) => void;
+  /** Lo que se está dibujando de verdad, cuando no es lo elegido. */
+  private readonly running: HTMLElement;
+  private runningTimer = 0;
   onClose: () => void = () => {};
 
-  constructor(onApply: (s: Settings) => void) {
+  constructor(
+    private readonly render: Pick<RenderService, 'quality' | 'requestedQuality' | 'renderScale'>,
+    onApply: (s: Settings, changed?: keyof Settings) => void,
+  ) {
     this.settings = loadSettings();
     this.onApply = onApply;
 
@@ -103,58 +146,32 @@ export class OptionsPanel {
     const body = document.createElement('div');
     body.className = 'options-body';
 
-    body.appendChild(
-      this.choice('Calidad gráfica', 'Sombras, oclusión y resolución', (['low', 'medium', 'high', 'ultra'] as QualityTier[]).map((t) => ({ value: t, label: QUALITY_LABELS[t] })), () => this.settings.quality, (v) => {
-        this.settings.quality = v as QualityTier;
-      }),
+    const quality = this.choice(
+      'quality',
+      'Calidad gráfica',
+      'Sombras, luz, agua, niebla y resolución',
+      TIERS.map((t) => ({ value: t, label: QUALITY_LABELS[t] })),
     );
-
-    body.appendChild(
-      this.toggle('Desplazamiento por bordes', 'Mueve la cámara al llevar el cursor al borde', () => this.settings.edgeScroll, (v) => {
-        this.settings.edgeScroll = v;
-      }),
-    );
-
-    body.appendChild(
-      this.slider('Velocidad de cámara', 0.35, 1.8, 0.05, () => this.settings.panSpeed, (v) => {
-        this.settings.panSpeed = v;
-      }),
-    );
-
-    body.appendChild(
-      this.toggle('Minimapa', 'Muestra el minimapa en la esquina inferior', () => this.settings.minimap, (v) => {
-        this.settings.minimap = v;
-      }),
-    );
-
-    body.appendChild(
-      this.toggle('Números de daño', 'Cifras flotantes sobre los objetivos golpeados', () => this.settings.damageNumbers, (v) => {
-        this.settings.damageNumbers = v;
-      }),
-    );
-
-    body.appendChild(
-      this.slider('Volumen general', 0, 1, 0.05, () => this.settings.masterVolume, (v) => {
-        this.settings.masterVolume = v;
-      }),
-    );
-
-    body.appendChild(
-      this.slider('Efectos y avisos', 0, 1, 0.05, () => this.settings.sfxVolume, (v) => {
-        this.settings.sfxVolume = v;
-      }),
-    );
-
-    body.appendChild(
-      this.slider('Música', 0, 1, 0.05, () => this.settings.musicVolume, (v) => {
-        this.settings.musicVolume = v;
-      }),
-    );
-
-    body.appendChild(
-      this.slider('Ambiente', 0, 1, 0.05, () => this.settings.ambientVolume, (v) => {
-        this.settings.ambientVolume = v;
-      }),
+    this.running = document.createElement('i');
+    this.running.className = 'options-running';
+    this.running.hidden = true;
+    quality.querySelector('.options-label')!.appendChild(this.running);
+    body.append(
+      quality,
+      this.toggle('autoQuality', 'Ajuste automático', 'Si el juego va a tirones, baja la calidad un rato y luego la devuelve'),
+      this.choice('effects', 'Efectos', 'Reducidos: menos chispas y humo. Los avisos y los radios se ven igual', [
+        { value: 'full', label: 'Completos' },
+        { value: 'reduced', label: 'Reducidos' },
+      ]),
+      this.toggle('cameraShake', 'Sacudida de cámara', 'La pantalla tiembla con los golpes grandes'),
+      this.toggle('edgeScroll', 'Desplazamiento por bordes', 'Mueve la cámara al llevar el cursor al borde'),
+      this.slider('panSpeed', 'Velocidad de cámara'),
+      this.toggle('minimap', 'Minimapa', 'Muestra el minimapa en la esquina inferior'),
+      this.toggle('damageNumbers', 'Números de daño', 'Cifras flotantes sobre los objetivos golpeados'),
+      this.slider('masterVolume', 'Volumen general'),
+      this.slider('sfxVolume', 'Efectos y avisos'),
+      this.slider('musicVolume', 'Música'),
+      this.slider('ambientVolume', 'Ambiente'),
     );
 
     const foot = document.createElement('div');
@@ -181,11 +198,30 @@ export class OptionsPanel {
 
   open(): void {
     this.root.classList.remove('is-hidden');
+    this.syncRunning();
+    clearInterval(this.runningTimer);
+    this.runningTimer = window.setInterval(() => this.syncRunning(), 500);
   }
 
   close(): void {
     this.root.classList.add('is-hidden');
+    clearInterval(this.runningTimer);
     this.onClose();
+  }
+
+  /**
+   * Dice cuándo se está viendo menos de lo elegido, y por qué.
+   *
+   * El ajuste automático bajaba sin avisar: con «Ultra» marcado se podía estar
+   * jugando en «Media» y parecía que el botón no hacía nada.
+   */
+  private syncRunning(): void {
+    const { quality, requestedQuality, renderScale } = this.render;
+    const lowered = quality !== requestedQuality || renderScale < 1;
+    this.running.hidden = !lowered;
+    if (!lowered) return;
+    const less = renderScale < 1 ? ' y con menos resolución' : '';
+    this.running.textContent = `Ahora mismo va en ${QUALITY_LABELS[quality].toLowerCase()}${less} para no ir a tirones`;
   }
 
   get isOpen(): boolean {
@@ -197,9 +233,11 @@ export class OptionsPanel {
     this.onApply(this.settings);
   }
 
-  private commit(): void {
+  private commit<K extends keyof Settings>(key: K, value: Settings[K]): void {
+    this.settings[key] = value;
     saveSettings(this.settings);
-    this.apply();
+    this.onApply(this.settings, key);
+    if (this.isOpen) this.syncRunning();
   }
 
   private row(label: string, hint?: string): { root: HTMLElement; control: HTMLElement } {
@@ -221,17 +259,21 @@ export class OptionsPanel {
     return { root, control };
   }
 
-  private choice(
+  private choice<K extends 'quality' | 'effects'>(
+    key: K,
     label: string,
     hint: string,
-    options: { value: string; label: string }[],
-    get: () => string,
-    set: (v: string) => void,
+    options: { value: Settings[K]; label: string }[],
   ): HTMLElement {
     const { root, control } = this.row(label, hint);
+    root.dataset.setting = key;
     const buttons: HTMLButtonElement[] = [];
     const sync = (): void => {
-      for (const btn of buttons) btn.classList.toggle('is-active', btn.dataset.value === get());
+      for (const btn of buttons) {
+        const on = btn.dataset.value === this.settings[key];
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-pressed', String(on));
+      }
     };
     for (const opt of options) {
       const btn = document.createElement('button');
@@ -239,9 +281,8 @@ export class OptionsPanel {
       btn.dataset.value = opt.value;
       btn.textContent = opt.label;
       btn.addEventListener('click', () => {
-        set(opt.value);
+        this.commit(key, opt.value);
         sync();
-        this.commit();
       });
       buttons.push(btn);
       control.appendChild(btn);
@@ -251,22 +292,23 @@ export class OptionsPanel {
   }
 
   private toggle(
+    key: 'autoQuality' | 'cameraShake' | 'edgeScroll' | 'minimap' | 'damageNumbers',
     label: string,
     hint: string,
-    get: () => boolean,
-    set: (v: boolean) => void,
   ): HTMLElement {
     const { root, control } = this.row(label, hint);
+    root.dataset.setting = key;
     const btn = document.createElement('button');
     btn.className = 'options-switch';
     const sync = (): void => {
-      btn.classList.toggle('is-on', get());
-      btn.textContent = get() ? 'Activado' : 'Desactivado';
+      const on = this.settings[key];
+      btn.classList.toggle('is-on', on);
+      btn.textContent = on ? 'Activado' : 'Desactivado';
+      btn.setAttribute('aria-pressed', String(on));
     };
     btn.addEventListener('click', () => {
-      set(!get());
+      this.commit(key, !this.settings[key]);
       sync();
-      this.commit();
     });
     sync();
     control.appendChild(btn);
@@ -274,30 +316,28 @@ export class OptionsPanel {
   }
 
   private slider(
+    key: 'panSpeed' | 'masterVolume' | 'sfxVolume' | 'musicVolume' | 'ambientVolume',
     label: string,
-    min: number,
-    max: number,
-    step: number,
-    get: () => number,
-    set: (v: number) => void,
   ): HTMLElement {
+    const [min, max] = RANGES[key]!;
     const { root, control } = this.row(label);
+    root.dataset.setting = key;
     const input = document.createElement('input');
     input.type = 'range';
     input.className = 'options-range';
     input.min = String(min);
     input.max = String(max);
-    input.step = String(step);
-    input.value = String(get());
+    input.step = '0.05';
+    input.value = String(this.settings[key]);
+    input.setAttribute('aria-label', label);
     const read = document.createElement('span');
     read.className = 'options-read';
     const sync = (): void => {
-      read.textContent = `${Math.round((get() / max) * 100)}%`;
+      read.textContent = `${Math.round((this.settings[key] / max) * 100)}%`;
     };
     input.addEventListener('input', () => {
-      set(Number(input.value));
+      this.commit(key, Number(input.value));
       sync();
-      this.commit();
     });
     sync();
     control.append(input, read);

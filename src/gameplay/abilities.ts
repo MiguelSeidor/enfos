@@ -31,9 +31,9 @@ import {
   type VfxService,
 } from '@/core/services';
 import { SIM_STEP } from '@/core/engine';
-import { angleTo, dist2 } from '@/core/mathx';
+import { angleTo, clamp01, dist2 } from '@/core/mathx';
 import type { IconId } from '@/ui/icons';
-import { isHostileTo } from './combat';
+import { bodyOver, isHostileTo } from './combat';
 import { heroOrders, issueOrder, type HeroOrder } from './movement';
 import { hasLineOfSight } from './sight';
 import { runtimeOf } from './units';
@@ -110,6 +110,8 @@ export interface AbilityContext {
   repeat(every: number, times: number, key: string, data?: TimerData): void;
   /** Stops a unit dead: no movement, no attacks, for `seconds` (less tenacity). */
   stun(target: UnitState, seconds: number): void;
+  /** Obliga a un enemigo a ir a por el que lanza, sea de la clase que sea. */
+  taunt(target: UnitState, seconds: number): void;
   /**
    * Drops this ability's pending steps with that key. What a trap does when it
    * finally springs: the rest of its waiting has no reason to happen.
@@ -175,6 +177,16 @@ interface ScheduledEffect {
   target: AbilityTarget;
   key: string;
   data: TimerData;
+  /**
+   * How strong the cast that booked this was: 1, or the Espejo's fraction.
+   *
+   * It has to travel with the step. A storm is twenty pulses and a meteor is a
+   * delay, and both run long after `echoPower` has gone back to 1 -- so a copy
+   * "a media potencia" of anything that was not instantaneous landed at full.
+   */
+  power: number;
+  /** Which cast booked it, so a copy springing does not disarm the original. */
+  cast: number;
 }
 
 /** Collects live hostiles inside a radius. Shared by every area ability. */
@@ -182,27 +194,66 @@ function hostilesIn(c: AbilityContext, pos: Vec2, radius: number): UnitState[] {
   return c.combat.queryUnits(pos, radius, (u) => u.alive && isHostileTo(c.caster, u));
 }
 
+/**
+ * Collects live hostiles within `halfWidth` of the segment `from` -> `to`.
+ *
+ * One circular query wide enough to hold the whole capsule, then filtered
+ * exactly by the distance from each body to the segment. Squared throughout,
+ * so there is no root per unit and nothing here can disagree between clients.
+ */
+function hostilesAlong(c: AbilityContext, from: Vec2, to: Vec2, halfWidth: number): UnitState[] {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  const len2 = dx * dx + dz * dz;
+  const mid = { x: (from.x + to.x) / 2, z: (from.z + to.z) / 2 };
+  const reach = hypot(dx, dz) / 2 + halfWidth;
+  return hostilesIn(c, mid, reach).filter((u) => {
+    const wide = halfWidth + bodyOver(u);
+    const t = len2 > 0 ? clamp01(((u.pos.x - from.x) * dx + (u.pos.z - from.z) * dz) / len2) : 0;
+    const ox = u.pos.x - (from.x + dx * t);
+    const oz = u.pos.z - (from.z + dz * t);
+    return ox * ox + oz * oz <= wide * wide;
+  });
+}
+
 const BULWARK: AbilityDef[] = [
   {
     id: 'bulwark.q',
     name: 'Embate de escudo',
-    description: 'Golpea a los enemigos frente a ti y los ralentiza brevemente.',
+    description:
+      'Golpea a todos los enemigos que te rodean y los ralentiza un 45 % durante 2 s. Llega más lejos con cada nivel.',
     icon: 'shield-bash',
     key: 'Q',
-    cooldown: 7,
-    manaCost: 35,
+    // Was seven seconds and 35 mana, and that pairing was the whole of
+    // Bulwark's problem. This is his only answer to a crowd -- everything
+    // within 5,2 m -- and he regenerates 2,4 mana a second, so he could afford
+    // it once every fifteen seconds rather than once every seven. Measured
+    // holding the junction alone, he reached wave 5 while Talon reached 60:
+    // not because he died, he never dies, but because a wave walked past him
+    // while his one crowd answer was unaffordable.
+    //
+    // Four seconds at 22 mana is a cost he can actually pay out of his own
+    // regeneration, which is what turns him from a hero who survives a crowd
+    // into one who grinds it down. That is the Guardian of the Ford.
+    cooldown: 4,
+    manaCost: 22,
     targeting: 'self',
     range: 0,
+    // De 5,2 m a 6,8 en el nivel 41, y el grito de 9 a 12 en el 51. La entrada
+    // al Núcleo mide veinticuatro metros y es el único que tiene que cerrarla
+    // con el cuerpo: al final los tanques le pasaban por los lados.
     radius: 5.2,
+    growth: { radius: { per: 0.04, max: 1.6 } },
     cast(c) {
-      const targets = hostilesIn(c, c.caster.pos, this.radius);
+      const wide = abilityRadius(this, c.level);
+      const targets = hostilesIn(c, c.caster.pos, wide);
       if (targets.length === 0) return false;
-      c.fx('impact.slam', c.caster.pos, this.radius);
+      c.fx('impact.slam', c.caster.pos, wide);
       for (const t of targets) {
         c.combat.applyDamage({
           targetId: t.id,
           sourceId: c.caster.id,
-          amount: c.caster.stats.attackDamage * 1.6 + c.caster.stats.spellPower * 0.8,
+          amount: c.caster.stats.attackDamage * 1.9 + c.caster.stats.spellPower * 1,
           type: DamageType.Physical,
           canCrit: true,
         });
@@ -214,7 +265,8 @@ const BULWARK: AbilityDef[] = [
   {
     id: 'bulwark.w',
     name: 'Grito de anclaje',
-    description: 'Atrae la atención de los enemigos cercanos y reduce su daño.',
+    description:
+      'Obliga a los enemigos cercanos a ir a por ti durante 5 s, también a los que van directos al Núcleo, y les quita un 30 % de daño. Llega más lejos con cada nivel.',
     icon: 'anchor-shout',
     key: 'W',
     cooldown: 13,
@@ -222,13 +274,15 @@ const BULWARK: AbilityDef[] = [
     targeting: 'self',
     range: 0,
     radius: 9,
+    growth: { radius: { per: 0.06, max: 3 } },
     cast(c) {
-      const targets = hostilesIn(c, c.caster.pos, this.radius);
+      const wide = abilityRadius(this, c.level);
+      const targets = hostilesIn(c, c.caster.pos, wide);
       if (targets.length === 0) return false;
-      c.fx('aura.shout', c.caster.pos, this.radius);
+      c.fx('aura.shout', c.caster.pos, wide);
       for (const t of targets) {
         // Taunt: forcing the target makes the tank's job actually work.
-        t.targetId = c.caster.id;
+        c.taunt(t, 5);
         c.buff(t, { stat: 'attackDamage', op: 'pct', value: -0.3, sourceId: this.id }, 5);
       }
       return true;
@@ -237,7 +291,8 @@ const BULWARK: AbilityDef[] = [
   {
     id: 'bulwark.e',
     name: 'Muro de contención',
-    description: 'Aumenta tu armadura y regeneración durante unos segundos.',
+    description:
+      'Durante 8 s ganas 28 de armadura más un 40 % de la que tengas, y cada segundo recuperas 22 de vida más el 2 % de tu máxima.',
     icon: 'bulwark-wall',
     key: 'E',
     cooldown: 18,
@@ -247,8 +302,10 @@ const BULWARK: AbilityDef[] = [
     radius: 0,
     cast(c) {
       c.fx('aura.guard', c.caster.pos, 3);
-      c.buff(c.caster, { stat: 'armor', op: 'flat', value: 28, sourceId: this.id }, 8);
-      c.buff(c.caster, { stat: 'healthRegen', op: 'flat', value: 22, sourceId: this.id }, 8);
+      // Los 28 y los 22 a secas dejaban la tecla muerta a mitad de partida: en
+      // la 50 lleva más de trescientos de armadura y veinte mil de vida.
+      c.buff(c.caster, { stat: 'armor', op: 'flat', value: 28 + c.caster.stats.armor * 0.4, sourceId: this.id }, 8);
+      c.buff(c.caster, { stat: 'healthRegen', op: 'flat', value: 22 + c.caster.stats.maxHealth * 0.02, sourceId: this.id }, 8);
       return true;
     },
   },
@@ -296,6 +353,21 @@ const BULWARK: AbilityDef[] = [
  * - R is the skill shot: huge, telegraphed, and dodgeable by anything that
  *   reads the red circle — then it leaves the ground burning.
  */
+/**
+ * Costs and cooldowns came down across Q, W and E -- 45/70/60 mana at 6/12/14
+ * seconds, now 30/45/40 at 5/8/10.
+ *
+ * Measured, the Oracle holding the junction alone reached wave 10 while Talon
+ * reached 60, and the reason was not his damage. He regenerates 5,2 mana a
+ * second; W and E together cost 130, so he could afford the pair once every
+ * twenty-five seconds against cooldowns that allowed them every fourteen. A
+ * hundred copies of spell power on five spells a minute is still five spells a
+ * minute: his throttle was never what each cast did, it was how often he was
+ * allowed to cast at all.
+ *
+ * Nothing here touches what the spells DO. The numbers that came down are the
+ * ones that were stopping them from happening.
+ */
 const ORACLE: AbilityDef[] = [
   {
     id: 'oracle.q',
@@ -304,8 +376,8 @@ const ORACLE: AbilityDef[] = [
       'Un rayo golpea al enemigo elegido y salta hasta a 4 enemigos cercanos más. Cada salto pierde un 20 % de daño y necesita línea de visión.',
     icon: 'bolt',
     key: 'Q',
-    cooldown: 6,
-    manaCost: 45,
+    cooldown: 5,
+    manaCost: 30,
     targeting: 'unit',
     range: 13,
     radius: 7,
@@ -370,21 +442,58 @@ const ORACLE: AbilityDef[] = [
     id: 'oracle.w',
     name: 'Tormenta de escarcha',
     description:
-      'Desata una tormenta de hielo sobre la zona elegida durante 3 s: daña cada medio segundo y ralentiza un 45 % a quien siga dentro.',
+      'Desata una tormenta de hielo sobre la zona elegida durante 8 s: daña cada medio segundo y ralentiza un 30 % a quien siga dentro.',
     icon: 'frost',
     key: 'W',
     cooldown: 12,
-    manaCost: 70,
+    manaCost: 45,
     targeting: 'point',
     range: 16,
-    radius: 5.5,
+    // Ocho segundos cada doce, un 30 % y 6,5 m desde el 26 de diciembre de
+    // 2026; eran diez cada ocho, un 50 % y 7,5. Las notas de abajo cuentan de
+    // dónde venían. Con el enfriamiento que se junta al final había siempre dos
+    // tormentas a la vez, y era el segundo daño más grande que tenía, por
+    // encima de casi todas las cartas. Ahora al final hay una casi siempre, y
+    // una sola. Ver docs/DIFICULTAD.md.
+    radius: 6.5,
+    // Ten seconds of storm on an eight second cooldown, where it used to be
+    // three on twelve, and then twelve on eight. The field is STILL permanent
+    // -- ten beats eight -- but it overlaps itself for two seconds instead of
+    // four, which halves the double-pulsed ground.
+    //
+    // This is the third and last trim of this hero on 2026-12-07, and the
+    // note further down says why it had to be one of these two numbers and
+    // not a coefficient: the overlap and the slow are named there as his two
+    // multipliers, and taking 28 % off his spell power changed nothing at
+    // all. Measured, the three together take his leaks from 9 of a possible
+    // 72 to 25, and push the wave he stops struggling on from 35 to 48.
+    //
+    // The sentence below about the overlap is kept as written, because it is
+    // still the design -- there IS still an overlap and he still chooses
+    // where it lands. There is simply half as much of it. The storm is not merely permanent now, it overlaps
+    // itself: the last four seconds of one field sit under the first four of
+    // the next, and `repeat` schedules each cast's pulses independently, so
+    // that ground takes both. Half again the pulses on average, double them
+    // where the two circles agree, and he chooses where that overlap lands. That is the Oracle's answer to a crowd and the reason he is worth
+    // a lane -- not a burst every so often, but ground that keeps hurting for
+    // as long as somebody is standing on it. Making his spells affordable took the Oracle from wave 10 to
+    // wave 18 and then stopped, and the reason the second half did not come is
+    // the shape of his damage rather than its size: cast rate is fixed by
+    // cooldowns, so spell power bought with books raises it in a straight
+    // line, while the wave grows exponentially. He could never run away with a
+    // match the way Talon does.
+    //
+    // A storm that is up three quarters of the time is the second multiplier,
+    // and it is the one a mage should have: its damage per pulse does not
+    // care how many bodies are standing in it. More monsters IS more damage,
+    // which is the direction the whole wave curve is already going.
     cast(c) {
       if (c.target.kind !== 'point') return false;
       const center = { x: c.target.pos.x, z: c.target.pos.z };
-      c.vfx?.telegraph('ring', center, this.radius, 3.1, 0x6fc8ff);
-      c.vfx?.decal('frost', center, this.radius, 5);
+      c.vfx?.telegraph('ring', center, this.radius, 8.1, 0x6fc8ff);
+      c.vfx?.decal('frost', center, this.radius, 10);
       c.fx('aura.frost', center, this.radius * 0.9);
-      c.repeat(0.5, 6, 'pulse', { x: center.x, z: center.z });
+      c.repeat(0.5, 16, 'pulse', { x: center.x, z: center.z });
       return true;
     },
     onTimer(c, key, data) {
@@ -394,12 +503,41 @@ const ORACLE: AbilityDef[] = [
         c.combat.applyDamage({
           targetId: t.id,
           sourceId: c.caster.id,
-          amount: c.caster.stats.spellPower * 0.45 + 12,
+          // 1.1 was where this sat while the overlap was still being found,
+          // and with half again the pulses it made him the easiest hero in
+          // the game at two wins in three -- the frailest hero should not
+          // also be the safest. 0.8 against overlapping fields is still well
+          // above the 0.7 he had against a single one.
+          // 0,6 desde el 26 de diciembre de 2026: ver la nota del radio.
+          amount: c.caster.stats.spellPower * 0.6 + 12,
           type: DamageType.Frost,
         });
         // Short and refreshed every pulse: the slow lasts exactly as long as
         // the unit stays in the storm, plus a moment to walk out of it.
-        c.buff(t, { stat: 'moveSpeed', op: 'pct', value: -0.45, sourceId: this.id }, 0.8);
+        //
+        // The slow is the storm's real damage multiplier, not a convenience,
+        // and the note that raised it to 65 % said so in as many words:
+        //
+        //   "Measured at wave 33, a creep needed about twelve seconds to die
+        //   and spent about five and a half crossing the field, so better
+        //   than half of every pulse was being thrown away. Raising the slow
+        //   from 45 to 65 % nearly doubles the time each body spends inside,
+        //   which is worth more than any coefficient."
+        //
+        // 50 % then, and that paragraph is exactly why it is this number and
+        // not his spell power. Measured on 2026-12-07 he was the only hero
+        // winning all six seeds, so 28 % of his spell power was taken off --
+        // base 28 to 25, growth 7.5 to 5.2 -- and he went on winning all six.
+        // His clear was never damage-bound: a permanent 7.5 m field pulsing
+        // twice a second does not run out of damage, it runs out of TIME with
+        // a body inside it, and the slow is that clock. The coefficient only
+        // ever changed his overkill.
+        //
+        // 65 to 50 cuts time-in-field by about 30 %, which is the same 30 %
+        // off the pulses each creep absorbs -- and it leaves a frost field
+        // that still halves what walks through it, which is what a frost
+        // field is for.
+        c.buff(t, { stat: 'moveSpeed', op: 'pct', value: -0.3, sourceId: this.id }, 0.8);
       }
       const rng = c.ctx.rng;
       for (let k = 0; k < 2; k++) {
@@ -414,14 +552,22 @@ const ORACLE: AbilityDef[] = [
     id: 'oracle.e',
     name: 'Sello de éter',
     description:
-      'Marca un círculo en el suelo que estalla tras 0,6 s: daña y aturde 1,6 s a los enemigos que sigan dentro.',
+      'Marca un círculo en el suelo que estalla tras 0,6 s: daña y aturde 1 s a los enemigos que sigan dentro.',
     icon: 'spark',
     key: 'E',
-    cooldown: 14,
-    manaCost: 60,
+    // The seal exists to hold a crowd still inside the storm, so its numbers
+    // are set against the storm's and not on their own. A 3.8 m circle landed
+    // well inside a 7.5 m field and caught a fraction of what was standing in
+    // it; at 5.5 m it covers most of the ice. The cooldown came down from ten
+    // to eight so the stun is up a fifth of the time rather than a sixth --
+    // measured, holding the crowd in the field is worth more than any damage
+    // coefficient, because better than half of every pulse used to be paid
+    // for and walked out of.
+    cooldown: 8,
+    manaCost: 40,
     targeting: 'point',
     range: 14,
-    radius: 3.8,
+    radius: 5.5,
     cast(c) {
       if (c.target.kind !== 'point') return false;
       const center = { x: c.target.pos.x, z: c.target.pos.z };
@@ -443,7 +589,7 @@ const ORACLE: AbilityDef[] = [
           type: DamageType.Arcane,
           canCrit: true,
         });
-        c.stun(t, 1.6);
+        c.stun(t, 1);
       }
     },
   },
@@ -542,14 +688,23 @@ const TALON: AbilityDef[] = [
     id: 'talon.q',
     name: 'Flecha perforante',
     description:
-      'Dispara una flecha que atraviesa a todos los enemigos en línea recta. Cada enemigo alcanzado le resta un 12 % de daño a la flecha.',
+      'Tres flechas atraviesan a todos los enemigos en línea recta. Además de su daño, a cada uno le quitan el 3 % de su vida máxima. La línea se ensancha con el nivel.',
     icon: 'arrow',
     key: 'Q',
-    cooldown: 7,
-    manaCost: 40,
+    // Cinco segundos y un tanto de la vida, el 25 de diciembre de 2026. Lo que se
+    // le cuela a Talon son bastiones y osarios: pasan de largo, a él no se paran
+    // porque pelea de lejos, y con cien puntos de armadura sus flechas no les
+    // hacían nada. Un tanto por ciento es lo único que un tanque nota igual en
+    // la oleada diez que en la sesenta, y el cazador de lo grande es él. Antes
+    // cada cuerpo le restaba un 12 % a la flecha, y al tanque de detrás de una
+    // muralla de esqueletos no le llegaba ni la mitad.
+    cooldown: 5,
+    manaCost: 35,
     targeting: 'point',
     range: 15,
+    // A cada lado de la línea: de 1,3 m a 2,5 m en el nivel 41.
     radius: 1.3,
+    growth: { radius: { per: 0.03, max: 1.2 } },
     cast(c) {
       if (c.target.kind !== 'point') return false;
       const from = c.caster.pos;
@@ -562,32 +717,31 @@ const TALON: AbilityDef[] = [
       const reach = this.range;
       const tip = { x: from.x + ux * reach, z: from.z + uz * reach };
 
-      // Everything within half a metre of the line, in the order the arrow
-      // reaches it: the damage falls off along the shaft, so order matters.
-      const hits: { unit: UnitState; along: number }[] = [];
+      // Tres trazos, el del medio y uno por cada borde: lo que se ve es lo que
+      // toca, y con un trazo solo la mitad de la línea era invisible.
+      const wide = abilityRadius(this, c.level);
+      for (const k of [0, -0.8, 0.8]) {
+        const ox = uz * wide * k;
+        const oz = -ux * wide * k;
+        c.vfx?.beam('beam.arrow', { x: from.x + ox, z: from.z + oz }, { x: tip.x + ox, z: tip.z + oz }, 0.22);
+      }
+      c.sound('ability.talon.q', from);
+      const amount = c.caster.stats.attackDamage * 2 + 30;
       for (const u of hostilesIn(c, { x: (from.x + tip.x) / 2, z: (from.z + tip.z) / 2 }, reach / 2 + 3)) {
         const along = (u.pos.x - from.x) * ux + (u.pos.z - from.z) * uz;
         if (along < 0 || along > reach) continue;
         const side = Math.abs((u.pos.x - from.x) * uz - (u.pos.z - from.z) * ux);
-        if (side > this.radius) continue;
+        if (side > wide + bodyOver(u)) continue;
         if (!c.sees(c.caster, u)) continue;
-        hits.push({ unit: u, along });
-      }
-      hits.sort((a, b) => a.along - b.along);
-
-      c.vfx?.beam('beam.arrow', from, tip, 0.22);
-      c.sound('ability.talon.q', from);
-      let amount = c.caster.stats.attackDamage * 1.5 + 30;
-      for (const hit of hits) {
         c.combat.applyDamage({
-          targetId: hit.unit.id,
+          targetId: u.id,
           sourceId: c.caster.id,
           amount,
+          beneath: u.stats.maxHealth * 0.03,
           type: DamageType.Physical,
           canCrit: true,
         });
-        c.fx('hit.pierce', hit.unit.pos, 1.1);
-        amount *= 0.88;
+        c.fx('hit.pierce', u.pos, 1.1);
       }
       return true;
     },
@@ -596,14 +750,16 @@ const TALON: AbilityDef[] = [
     id: 'talon.w',
     name: 'Trampa de red',
     description:
-      'Coloca una trampa que se arma en 0,8 s y salta con el primer enemigo que pase: lo inmoviliza 1,8 s y ralentiza a los de alrededor. Dura 12 s.',
+      'Coloca una trampa que se arma en 0,8 s. Cuando un enemigo llega a su centro, inmoviliza 1,5 s a todos los que estén a 5 m. Dura 12 s.',
     icon: 'net',
     key: 'W',
-    cooldown: 15,
+    // Antes 2,6 m y 1,8 s, y sólo ataba a los del centro. Es su única manera de
+    // parar a quien va directo al Núcleo, y con ella atrapaba a uno.
+    cooldown: 14,
     manaCost: 55,
     targeting: 'point',
     range: 13,
-    radius: 2.6,
+    radius: 5,
     cast(c) {
       if (c.target.kind !== 'point') return false;
       const at = { x: c.target.pos.x, z: c.target.pos.z };
@@ -620,10 +776,10 @@ const TALON: AbilityDef[] = [
       // The first three ticks are the trap arming; it cannot catch anything yet.
       if ((data.i as number) < 3) return;
       const at = { x: data.x as number, z: data.z as number };
-      const caught = hostilesIn(c, at, this.radius * 0.55);
-      if (caught.length === 0) return;
+      if (hostilesIn(c, at, this.radius * 0.55).length === 0) return;
+      const caught = hostilesIn(c, at, this.radius);
       c.cancel('watch');
-      c.fx('impact.slam', at, this.radius);
+      c.fx('talon.red', at, this.radius);
       c.vfx?.telegraph('ring', at, this.radius, 0.5, 0x9fe8a0);
       c.sound('ability.talon.w.snap', at);
       for (const t of caught) {
@@ -633,12 +789,7 @@ const TALON: AbilityDef[] = [
           amount: c.caster.stats.attackDamage * 0.9 + 25,
           type: DamageType.Physical,
         });
-        c.stun(t, 1.8);
-      }
-      // Everything else nearby is merely tangled.
-      for (const t of hostilesIn(c, at, this.radius)) {
-        if (caught.includes(t)) continue;
-        c.buff(t, { stat: 'moveSpeed', op: 'pct', value: -0.4, sourceId: this.id }, 2.5);
+        c.stun(t, 1.5);
       }
     },
   },
@@ -699,10 +850,13 @@ const TALON: AbilityDef[] = [
     id: 'talon.r',
     name: 'Lluvia de flechas',
     description:
-      'Cubre la zona elegida de flechas: daña cada medio segundo, ralentiza un 30 % y deja sin armadura a quien siga dentro. Con cada nivel gana alcance, área y duración.',
+      'Cubre la zona elegida de flechas: daña cada medio segundo, ralentiza un 25 % y quita la mitad de la armadura a quien siga dentro. Con cada nivel gana alcance, área y duración.',
     icon: 'arrow-rain',
     key: 'R',
-    cooldown: 75,
+    // Sesenta y no setenta y cinco: es lo único suyo que alcanza a una
+    // multitud entera, y lo que de verdad le hizo ganar. Con más flechas a la
+    // vez, o con más blancos por disparo, se le seguían colando los mismos.
+    cooldown: 60,
     manaCost: 120,
     targeting: 'point',
     range: 18,
@@ -727,10 +881,10 @@ const TALON: AbilityDef[] = [
       const center = { x: data.x as number, z: data.z as number };
       const radius = abilityRadius(this, c.level);
       if (key === 'volley') {
-        c.vfx?.decal('scorch', center, radius * 0.9, 6);
+        // Five seconds at base, half a second apart, and longer with level.
+        const seconds = grown(5, this.growth?.duration, c.level);
+        c.vfx?.decal('scorch', center, radius * 0.9, seconds + 1);
         c.ctx.bus.emit('camera:shake', { intensity: 0.5, duration: 0.3, team: c.caster.team as TeamId });
-        // Four seconds at base, half a second apart, and longer with level.
-        const seconds = grown(4, this.growth?.duration, c.level);
         c.repeat(0.5, Math.round(seconds / 0.5), 'rain', { x: center.x, z: center.z });
         return;
       }
@@ -739,12 +893,13 @@ const TALON: AbilityDef[] = [
         c.combat.applyDamage({
           targetId: t.id,
           sourceId: c.caster.id,
-          amount: c.caster.stats.attackDamage * 0.55 + 14,
+          amount: c.caster.stats.attackDamage * 0.9 + 14,
           type: DamageType.Physical,
           canCrit: true,
         });
-        c.buff(t, { stat: 'moveSpeed', op: 'pct', value: -0.3, sourceId: this.id }, 0.8);
-        c.buff(t, { stat: 'armor', op: 'flat', value: -6, sourceId: this.id }, 0.8);
+        c.buff(t, { stat: 'moveSpeed', op: 'pct', value: -0.25, sourceId: this.id }, 0.8);
+        // Quitándole 6 puntos, un bastión de la 50 se quedaba con 115 de 121.
+        c.buff(t, { stat: 'armor', op: 'pct', value: -0.5, sourceId: this.id }, 0.8);
       }
       const rng = c.ctx.rng;
       for (let k = 0; k < 3; k++) {
@@ -788,14 +943,26 @@ function mostWounded(c: AbilityContext, pos: Vec2, radius: number): UnitState | 
  *   trouble.
  * - R is the turn: everyone up, everything around her down.
  */
+/** How far Vesper's consecrated ground spreads over its lifetime. */
+// Measured: 1.45 reached 54, 55, 60, 60, 45 over five seeds. Pushing it to
+// 1.7 measured WORSE, 52, 52, 53, 56, 46 -- past this the circle is spending
+// its extra area on ground behind her that nothing is walking through.
+//
+// 1.2 desde el 25 de diciembre de 2026: ver el círculo de Vesper, más abajo.
+const SPREAD = 1.2;
+
 const VESPER: AbilityDef[] = [
   {
     id: 'vesper.q',
     name: 'Luz punzante',
     description:
-      'Atraviesa a un enemigo con luz y cura al aliado más herido a 9 m (ella incluida) con el 65 % del daño causado.',
+      'Atraviesa con luz a todos los enemigos en línea recta y cura al aliado más herido a 9 m (ella incluida) con el 50 % del daño causado.',
     icon: 'spark',
     key: 'Q',
+    // Five seconds, and 3.5 measured worse: 52 against 53.2, with the two
+    // seeds that had been reaching wave 60 falling back to 57 and 54. Her
+    // ground is her clear, and a spear thrown half again as often simply
+    // takes the mana the ground needed.
     cooldown: 5,
     manaCost: 35,
     targeting: 'unit',
@@ -807,21 +974,52 @@ const VESPER: AbilityDef[] = [
       if (!victim || !victim.alive || !isHostileTo(c.caster, victim)) return false;
 
       const amount = c.caster.stats.spellPower * 1.6 + c.caster.stats.attackDamage * 0.8 + 28;
-      c.vfx?.beam('beam.holy', c.caster.pos, victim.pos, 0.28);
+
+      // The lance carries past whoever it was aimed at, out to the ability's
+      // full range, and everything standing in the line takes it.
+      //
+      // This is the one hero the mode was quietly breaking. She is written as
+      // a support -- her E shields an ally, half her W is a heal -- and in a
+      // solo lane there is nobody to support, which left her a two-ability
+      // hero whose only damage spell hit one body every five seconds. Over
+      // five seeds she measured 50/55/11/10/39 while the other three sat near
+      // fifty, and neither sustain nor durability moved those bad seeds at
+      // all: more health does not help a hero who never dies, and she never
+      // does. What she lacked was any way to kill a crowd.
+      //
+      // Piercing is not an invention to patch that. Her ability is called
+      // Luz punzante and its description already opens "Atraviesa a un
+      // enemigo con luz" -- it has always said the light goes through. This
+      // makes the spell do what it was named for, and it scales with how many
+      // bodies are in the lane, which is the direction the wave curve is
+      // already going.
+      const reach = (this.range ?? 11) + 1;
+      const far = {
+        x: c.caster.pos.x + ((victim.pos.x - c.caster.pos.x) / Math.max(0.001, hypot(victim.pos.x - c.caster.pos.x, victim.pos.z - c.caster.pos.z))) * reach,
+        z: c.caster.pos.z + ((victim.pos.z - c.caster.pos.z) / Math.max(0.001, hypot(victim.pos.x - c.caster.pos.x, victim.pos.z - c.caster.pos.z))) * reach,
+      };
+      c.vfx?.beam('beam.holy', c.caster.pos, far, 0.28);
       c.sound('ability.vesper.q', victim.pos);
-      const dealt = c.combat.applyDamage({
-        targetId: victim.id,
-        sourceId: c.caster.id,
-        amount,
-        type: DamageType.Holy,
-        canCrit: true,
-      });
-      c.fx('hit.holy', victim.pos, 1.2);
+
+      let dealt = 0;
+      for (const foe of hostilesAlong(c, c.caster.pos, far, 1.5)) {
+        const hit = c.combat.applyDamage({
+          targetId: foe.id,
+          sourceId: c.caster.id,
+          amount,
+          type: DamageType.Holy,
+          canCrit: true,
+        });
+        // Only the body she aimed at pays for the heal, so a thick wave makes
+        // the spell hit harder without turning her into an unkillable hero.
+        if (foe.id === victim.id) dealt = hit;
+        c.fx('hit.holy', foe.pos, 1.2);
+      }
 
       // The heal follows the damage that actually landed, so armour on the
       // target makes the whole spell weaker rather than only half of it.
       const patient = mostWounded(c, c.caster.pos, this.radius) ?? c.caster;
-      const healed = c.combat.applyHeal(patient.id, c.caster.id, dealt * 0.65);
+      const healed = c.combat.applyHeal(patient.id, c.caster.id, dealt * 0.5);
       if (healed > 0) {
         c.fx('aura.guard', patient.pos, 1.6);
         c.vfx?.beam('beam.holy', victim.pos, patient.pos, 0.34);
@@ -833,38 +1031,128 @@ const VESPER: AbilityDef[] = [
     id: 'vesper.w',
     name: 'Círculo de auxilio',
     description:
-      'Consagra la zona elegida 4 s: cura a los aliados que estén dentro cada medio segundo y quema a los enemigos que la pisen.',
+      'Consagra la zona elegida 8 s: cada medio segundo cura a los aliados que estén dentro y quema a los enemigos, los ralentiza un 15 % y les anula 30 puntos de resistencia mágica. El círculo se extiende mientras arde.',
     icon: 'heal',
     key: 'W',
-    cooldown: 16,
-    manaCost: 75,
+    // Ten seconds of consecrated ground on a ten second cooldown, where it
+    // used to be four on sixteen -- up a quarter of the time, which is no use
+    // to a hero whose only other damage is single target. A paladin's ground
+    // is holy for as long as she is standing on it.
+    //
+    // It deliberately does not overlap itself the way the Oracle's storm does.
+    // His trick is choosing where two fields agree; hers is that she is melee
+    // and stands inside her own circle, so it mends her while it burns them.
+    // Same shape, different hero.
+    //
+    // The mana came down with the cooldown. Casting this every ten seconds at
+    // 75 would have been 7.5 a second on top of her Q, and then the thing
+    // being measured is her mana bar rather than her clear -- which is exactly
+    // the trap that hid the Oracle's real wall for eight waves.
+    //
+    // DIECIOCHO desde el 25 de diciembre de 2026, y con ello 0,3 de poder en
+    // vez de 0,65, seis metros en vez de ocho y ocho segundos en vez de diez.
+    // Con el enfriamiento que se junta al final eran dos círculos a la vez casi
+    // siempre: ganaba las veintidós partidas de veintidós sin que importara qué
+    // cartas cogía. Ahora hay un rato sin círculo, y dónde ponerlo cuenta.
+    cooldown: 18,
+    manaCost: 55,
     targeting: 'point',
     range: 14,
-    radius: 5,
+    // Eight metres, the widest ground in the game, and that is her identity
+    // rather than a number that needed raising.
+    //
+    // Her reach is 2.9 m, so she is the hero who has to stand in the middle of
+    // everything; the Oracle places his storm at 16 m and never walks into it.
+    // Radius was far and away his best lever -- 5.5 to 7.5 was worth five
+    // waves where a 56 % damage increase bought one -- because area is what
+    // decides how many bodies a field is being paid for. Raising her
+    // coefficient 30 % moved nothing (51.6 -> 51.2), which says the same
+    // thing about her: she was not under-damaging, she was under-covering.
+    //
+    // It is also her only answer to archers. Measured on the seed where she
+    // used to collapse, wave 8 sent 27 ranged creeps against 21 melee, and a
+    // hero who must walk into contact cannot reach a volley -- but the circle
+    // is placed at 14 m, so it can.
+    radius: 6,
     cast(c) {
       if (c.target.kind !== 'point') return false;
       const center = { x: c.target.pos.x, z: c.target.pos.z };
-      c.vfx?.telegraph('ring', center, this.radius, 4.1, 0xffd88a);
-      c.vfx?.decal('sigil', center, this.radius, 5);
-      c.fx('aura.guard', center, this.radius * 0.9);
+      // Both drawn at the radius the ground will REACH, not the one it starts
+      // at. A telegraph that grows under the player's feet is one that lied
+      // about where it was safe to stand; a generous one only ever tells the
+      // truth early.
+      const full = this.radius * SPREAD;
+      c.vfx?.telegraph('ring', center, full, 8.1, 0xffd88a);
+      c.vfx?.decal('sigil.alba', center, full, 9);
+      c.fx('aura.guard', center, full * 0.9);
       c.sound('ability.vesper.w', center);
-      c.repeat(0.5, 8, 'pulse', { x: center.x, z: center.z });
+      c.repeat(0.5, 16, 'pulse', { x: center.x, z: center.z });
       return true;
     },
     onTimer(c, key, data) {
       if (key !== 'pulse') return;
       const center = { x: data.x as number, z: data.z as number };
-      for (const ally of alliesIn(c, center, this.radius)) {
+      // Ground that spreads while it burns.
+      //
+      // This is her win condition, and she is the only hero who needed one
+      // built rather than tuned. Everybody else owns something that
+      // multiplies: Talon's attack speed into crit into lifesteal into gold,
+      // the Oracle's two storms overlapping on ground he chooses, Bulwark's
+      // 4.2 attack damage a level. Hers was linear in spell power over a
+      // fixed area for a fixed twenty pulses, so she reached waves 45 to 57
+      // with great consistency and never once finished -- and the levers that
+      // did nothing say why it had to be area: 30 % more damage moved her 0.4
+      // waves and a spell power trade moved her backwards, while 6.5 m to 8 m
+      // moved her a full wave on its own.
+      //
+      // Twenty pulses from 1.0 to 1.45 of the radius is a little over double
+      // the area by the end, and it reads as consecration taking hold rather
+      // than as a number going up.
+      const grow = 1 + (SPREAD - 1) * ((data.i as number) / 15);
+      const radius = this.radius * grow;
+      for (const ally of alliesIn(c, center, radius)) {
         const healed = c.combat.applyHeal(ally.id, c.caster.id, c.caster.stats.spellPower * 0.3 + 9);
         if (healed > 0 && (data.i as number) % 2 === 0) c.fx('hit.holy', ally.pos, 0.9);
       }
-      for (const foe of hostilesIn(c, center, this.radius)) {
+      for (const foe of hostilesIn(c, center, radius)) {
         c.combat.applyDamage({
           targetId: foe.id,
           sourceId: c.caster.id,
-          amount: c.caster.stats.spellPower * 0.28 + 7,
+          // 0.28 was a support's chip damage on a circle that was up a
+          // quarter of the time. It is now her ground and her only answer to
+          // a crowd, so it is paid for like one -- still below the Oracle's
+          // 0.8, because his field does not also heal him.
+          amount: c.caster.stats.spellPower * 0.3 + 7,
           type: DamageType.Holy,
         });
+        // Consecrated ground strips what stands on it.
+        //
+        // This is the fix for the only thing that ever actually beat her, and
+        // it took three failed buffs to find. Her whole kit is Holy -- Q, W
+        // and R -- and in this engine everything that is not Physical is cut
+        // by `magicResist`. The automaton arrives at wave 7 with 0.35 of it,
+        // the most in the early game, followed by the ossuary at wave 9. On a
+        // seed whose wave 8 came in automaton-heavy she lost twelve lives in a
+        // single wave, and raising her damage 79 %, her radius 69 % and her
+        // health and armour all left that run ending on exactly wave 8,
+        // because none of them touched a multiplier against her one and only
+        // damage type.
+        //
+        // A debuff is also the right shape: it does not care how many bodies
+        // are standing in the circle, and `clamp01` in the damage path means
+        // stripping past zero is simply zero rather than bonus damage.
+        c.buff(foe, { stat: 'magicResist', op: 'flat', value: -0.3, sourceId: this.id }, 0.8);
+        // And it holds them on it.
+        //
+        // Time-in-field, not damage, is what decides how much of any ground
+        // effect is ever collected -- raising the Oracle's slow from 45 to
+        // 65 % was the single best change he got, worth four waves where a
+        // 56 % damage increase had been worth one. Her circle had no slow at
+        // all, so a body crossed it and took a fraction of the pulses waiting
+        // for it. Hers is weaker than his and works differently in the
+        // fiction: frost slows by chilling the limbs, consecration burdens
+        // what should not be standing there. Her own ult already slows 35 %.
+        c.buff(foe, { stat: 'moveSpeed', op: 'pct', value: -0.15, sourceId: this.id }, 0.8);
       }
       if ((data.i as number) > 0) c.sound('ability.vesper.w.tick', center);
     },
@@ -903,7 +1191,14 @@ const VESPER: AbilityDef[] = [
       'El alba se rompe sobre ella: cura en abundancia a todos los aliados a 13 m y abrasa a los enemigos, que además quedan ralentizados 3 s.',
     icon: 'unbroken',
     key: 'R',
-    cooldown: 85,
+    // Eighty-five was the longest cooldown in the roster, on the widest area
+    // in it -- 13 m. She reaches waves 44 to 59 with great consistency and
+    // dies on the last stretch of the curve, which is exactly where a second
+    // cast of this would land, so it is the last lever in her kit worth
+    // pulling before conceding the win.
+    //
+    // Ochenta: ya gana, y de sobra.
+    cooldown: 80,
     manaCost: 130,
     targeting: 'self',
     range: 0,
@@ -911,7 +1206,7 @@ const VESPER: AbilityDef[] = [
     growth: { radius: { per: 0.25, max: 4 } },
     cast(c) {
       c.fx('impact.nova', c.caster.pos, abilityRadius(this, c.level));
-      c.vfx?.decal('sigil', c.caster.pos, abilityRadius(this, c.level) * 0.8, 8);
+      c.vfx?.decal('sigil.alba', c.caster.pos, abilityRadius(this, c.level) * 0.8, 8);
       c.sound('ability.vesper.r', c.caster.pos);
       c.ctx.bus.emit('camera:shake', { intensity: 0.7, duration: 0.4, team: c.caster.team as TeamId });
       for (const ally of alliesIn(c, c.caster.pos, abilityRadius(this, c.level))) {
@@ -970,12 +1265,73 @@ export class AbilityModule implements GameModule {
    */
   private scheduled: ScheduledEffect[] = [];
 
+  /**
+   * What each hero last aimed at, so the Espejo roto has something to copy.
+   *
+   * The spell is re-run, not replayed: a copy that landed where the first one
+   * did needs the aim, and the aim is the only part of a cast that is not
+   * recoverable from the hero.
+   */
+  private lastTarget = new Map<EntityId, AbilityTarget>();
+  /**
+   * Power multiplier for the cast currently running. 1 unless it is an echo.
+   *
+   * Spent inside `contextFor`'s damage and heal wrappers rather than passed to
+   * each ability, because sixteen abilities that each have to remember to
+   * multiply is sixteen places to forget. Every number an echo produces goes
+   * through those two functions, so scaling them scales the whole spell --
+   * including the heal on a Vesper Q, which is the point.
+   */
+  private echoPower = 1;
+  /** Counts casts. Only ever compared for equality; see `ScheduledEffect`. */
+  private castSeq = 0;
+
+
   init(ctx: GameContext): void {
     this.ctx = ctx;
     this.units = ctx.services.get(UnitKey);
     // Combat registers at 400 and this module inits at 450, so it is available.
     this.combat = ctx.services.get(CombatKey);
     this.terrain = ctx.services.tryGet(TerrainKey);
+
+    // The Espejo roto. An event and not a call: the draft module runs at 260
+    // and importing this one from there would close a cycle.
+    ctx.bus.on('draft:echo', ({ heroId, index, scale }) => {
+      const hero = ctx.match.heroes.get(heroId);
+      if (!hero || !hero.alive) return;
+      const ability = this.abilitiesFor(hero.defId)[index];
+      const target = this.lastTarget.get(heroId);
+      if (!ability || !target) return;
+      // No cooldown and no mana are charged. The copy is not a second cast the
+      // player made; it is the same cast arriving twice.
+      this.echoPower = scale;
+      try {
+        ability.cast(this.contextFor(hero, ability, target));
+      } finally {
+        this.echoPower = 1;
+      }
+    });
+  }
+
+  /**
+   * Everything that shortens one ability's cooldown, as one fraction.
+   *
+   * ## The stat was dead
+   *
+   * `cooldownReduction` has been on `StatBlock` and computed by combat since
+   * the beginning, and until today NOTHING read it: `execute` booked
+   * `ability.cooldown` flat. So `Cadencia`, which promises "+8 % de reducción
+   * de enfriamiento" a rank up to five ranks, did nothing at all -- a card
+   * printing a number the player never received, which is the one thing this
+   * project does not allow.
+   *
+   * Clamped below 1 and nowhere else. The clamp is arithmetic, not balance: a
+   * cooldown of zero or less is not a cooldown. Everything the cards can
+   * actually reach -- Cadencia 40 %, Conductor 20 % -- sums to 60 and never
+   * meets it.
+   */
+  private cooldownFactor(hero: UnitState): number {
+    return 1 - Math.min(0.95, Math.max(0, hero.stats.cooldownReduction));
   }
 
   /**
@@ -1019,6 +1375,9 @@ export class AbilityModule implements GameModule {
       queued: this.queued,
       pending: this.pending,
       scheduled: this.scheduled,
+
+      lastTarget: this.lastTarget,
+      castSeq: this.castSeq,
     };
   }
 
@@ -1029,12 +1388,18 @@ export class AbilityModule implements GameModule {
       queued: AbilityModule['queued'];
       pending: AbilityModule['pending'];
       scheduled: ScheduledEffect[];
+
+      lastTarget?: Map<EntityId, AbilityTarget>;
+      castSeq?: number;
     };
     this.cooldowns = s.cooldowns;
     this.timed = s.timed;
     this.queued = s.queued;
     this.pending = s.pending;
     this.scheduled = s.scheduled;
+
+    this.lastTarget = s.lastTarget ?? new Map();
+    this.castSeq = s.castSeq ?? 0;
   }
 
   private tryCast(heroId: EntityId, index: number, target: AbilityTarget): void {
@@ -1055,6 +1420,7 @@ export class AbilityModule implements GameModule {
                 ? 'Elige un aliado'
                 : 'Elige un enemigo',
           severity: 'warn',
+          refused: true,
           heroId,
         });
         return;
@@ -1114,7 +1480,12 @@ export class AbilityModule implements GameModule {
     const stunned = runtimeOf(hero.id)?.stunnedUntilTick ?? 0;
     if (this.ctx.clock.tick < stunned) return false;
     if (hero.mana < ability.manaCost) {
-      this.ctx.bus.emit('ui:notify', { text: 'Maná insuficiente', severity: 'warn', heroId: hero.id });
+      this.ctx.bus.emit('ui:notify', {
+        text: 'Maná insuficiente',
+        severity: 'warn',
+        refused: true,
+        heroId: hero.id,
+      });
       return false;
     }
     return true;
@@ -1154,16 +1525,32 @@ export class AbilityModule implements GameModule {
   }
 
   /** Everything an ability's code may touch, for one caster and one cast. */
-  private contextFor(hero: UnitState, ability: AbilityDef, target: AbilityTarget): AbilityContext {
+  private contextFor(
+    hero: UnitState,
+    ability: AbilityDef,
+    target: AbilityTarget,
+    cast = ++this.castSeq,
+  ): AbilityContext {
     // Damage dealt by the ability is tagged with it so listeners can tell a
     // shield bash from an auto-attack. Wrapped here rather than tagged at each
     // call site, so a new ability cannot forget to do it. A Proxy rather than
     // `Object.create`, so a method that writes to `this` still writes to the
     // real combat module instead of a throwaway shadow.
     const tagged = (req: DamageRequest): number =>
-      this.combat.applyDamage({ ...req, abilityId: req.abilityId ?? ability.id });
+      this.combat.applyDamage({
+        ...req,
+        amount: req.amount * this.echoPower,
+        beneath: (req.beneath ?? 0) * this.echoPower,
+        abilityId: req.abilityId ?? ability.id,
+      });
+    // Healing is scaled by the same hand. A Vesper echo that burned for half
+    // and mended for the whole would be a different, better spell than the one
+    // the relic promises.
+    const mended = (targetId: EntityId, sourceId: EntityId | null, amount: number): number =>
+      this.combat.applyHeal(targetId, sourceId, amount * this.echoPower);
     const combat = new Proxy(this.combat, {
-      get: (t, key) => (key === 'applyDamage' ? tagged : Reflect.get(t, key)),
+      get: (t, key) =>
+        key === 'applyDamage' ? tagged : key === 'applyHeal' ? mended : Reflect.get(t, key),
     });
     const vfx = this.ctx.services.tryGet(VfxKey);
     const schedule = (seconds: number, key: string, data: TimerData): void => {
@@ -1174,6 +1561,8 @@ export class AbilityModule implements GameModule {
         target,
         key,
         data,
+        power: this.echoPower,
+        cast,
       });
     };
     const context: AbilityContext = {
@@ -1196,9 +1585,15 @@ export class AbilityModule implements GameModule {
         }
       },
       stun: (unit, seconds) => this.stun(unit, seconds),
+      taunt: (target, seconds) => {
+        const runtime = runtimeOf(target.id);
+        if (!runtime || !target.alive) return;
+        target.targetId = hero.id;
+        runtime.taunt = { by: hero.id, until: this.ctx.clock.tick + Math.round(seconds / SIM_STEP) };
+      },
       cancel: (key) => {
         this.scheduled = this.scheduled.filter(
-          (e) => !(e.heroId === hero.id && e.abilityId === ability.id && e.key === key),
+          (e) => !(e.cast === cast && e.key === key),
         );
       },
       sees: (from, to) => !this.terrain || hasLineOfSight(this.terrain, from, to),
@@ -1213,7 +1608,12 @@ export class AbilityModule implements GameModule {
     // The ability decides whether it had a legal effect; a shout with nobody in
     // range should not eat the cooldown and the mana.
     if (!ability.cast(this.contextFor(hero, ability, target))) {
-      this.ctx.bus.emit('ui:notify', { text: 'Sin objetivos válidos', severity: 'warn', heroId });
+      this.ctx.bus.emit('ui:notify', {
+        text: 'Sin objetivos válidos',
+        severity: 'warn',
+        refused: true,
+        heroId,
+      });
       return;
     }
 
@@ -1221,8 +1621,9 @@ export class AbilityModule implements GameModule {
     const aim = this.aimPoint(target, ability);
     if (aim) hero.facing = angleTo(hero.pos, aim);
 
+    this.lastTarget.set(heroId, target);
     hero.mana -= ability.manaCost;
-    const ticks = Math.round(ability.cooldown / SIM_STEP);
+    const ticks = Math.max(1, Math.round((ability.cooldown * this.cooldownFactor(hero)) / SIM_STEP));
     this.cooldowns.set(`${heroId}:${ability.id}`, this.ctx.clock.tick + ticks);
     this.ctx.services.tryGet(UnitViewKey)?.playAnimation(heroId, 'cast', 0.1);
     this.ctx.bus.emit('hero:abilityCast', {
@@ -1248,7 +1649,12 @@ export class AbilityModule implements GameModule {
       const hero = this.ctx.match.heroes.get(effect.heroId);
       const ability = hero ? this.abilitiesFor(hero.defId).find((a) => a.id === effect.abilityId) : undefined;
       if (!hero || !ability?.onTimer) continue;
-      ability.onTimer(this.contextFor(hero, ability, effect.target), effect.key, effect.data);
+      this.echoPower = effect.power ?? 1;
+      try {
+        ability.onTimer(this.contextFor(hero, ability, effect.target, effect.cast), effect.key, effect.data);
+      } finally {
+        this.echoPower = 1;
+      }
     }
   }
 

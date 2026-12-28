@@ -85,7 +85,7 @@ export const INVOCATIONS: Record<InvocationId, InvocationDef> = {
 export const INVOCATION_IDS = Object.keys(INVOCATIONS) as InvocationId[];
 
 export function isInvocationId(value: unknown): value is InvocationId {
-  return typeof value === 'string' && value in INVOCATIONS;
+  return typeof value === 'string' && Object.hasOwn(INVOCATIONS, value);
 }
 
 /** What the HUD needs to draw one button. */

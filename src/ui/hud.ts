@@ -38,6 +38,7 @@ import { WorldHud } from './worldHud';
 import { LABELLED_LANDMARKS } from '@/world';
 import { landmark, type LandmarkKind } from '@/world/layout';
 import { Tooltip, setTip } from './tooltip';
+import { FINAL_WAVE_FROM } from '@/gameplay/defs';
 import { playback } from '@/core/playback';
 import './defeat.css';
 
@@ -86,6 +87,8 @@ export interface HudModel {
   waveTotal: number;
   /** Seconds until the next wave, or -1 during a wave. */
   countdown: number;
+  /** Creeps left to kill to win, once the last solo wave is all out; -1 otherwise. */
+  leftToWin: number;
   coreLives: number;
   coreMaxLives: number;
   abilities: AbilitySlot[];
@@ -107,8 +110,29 @@ export interface HudModel {
   drops: { id: number; name: string; pos: Vec2; inRange: boolean }[];
   /** Items owned, in inventory-slot order. */
   inventory: { name: string; icon: IconId; count: number; itemId: string }[];
+  /**
+   * Whether the "next wave" button is offered.
+   *
+   * Decided by gameplay, not here: solo play, an intermission running, and
+   * the lane actually empty. See `WaveModule.canSkip`.
+   */
+  canAdvance: boolean;
   /** What the fourth box shows: the hero's orders, or a shop's stock. */
-  command: { title: string; slots: CommandSlot[] };
+  /**
+   * `note` es una línea corta bajo el título para decir en qué estado está
+   * la carta. Existe por el escaparate: "T1 · PERTRECHOS · SOLO MIRAR" no cabe
+   * de una línea y parte el título en dos, que es feo y además empuja la
+   * rejílla hacia abajo. El estado no es parte del nombre del sitio: es otra
+   * cosa y se dice aparte.
+   */
+  /**
+   * `shop` no es decoración: en un teléfono el título de esta carta está
+   * escondido para no gastar 22 px diciendo "Órdenes", que es lo que los
+   * iconos ya dicen. Cuando la carta es una tienda el título sí hace falta
+   * --- si no, el jugador ve una rejilla de objetos sin saber de cuál de las
+   * dos tiendas son --- y esta bandera es la que lo devuelve.
+   */
+  command: { title: string; note: string | null; shop: boolean; slots: CommandSlot[] };
   /** The match is over and the local team lost. */
   defeated: boolean;
   /** The match is over and the local team won. */
@@ -170,6 +194,7 @@ export function createHudModel(): HudModel {
     wave: 0,
     waveTotal: 60,
     countdown: -1,
+    leftToWin: -1,
     coreLives: 1,
     coreMaxLives: 1,
     abilities: [],
@@ -177,7 +202,8 @@ export function createHudModel(): HudModel {
     allies: [],
     drops: [],
     inventory: [],
-    command: { title: 'Órdenes', slots: [] },
+    canAdvance: false,
+    command: { title: 'Órdenes', note: null, shop: false, slots: [] },
     defeated: false,
     victorious: false,
     versus: false,
@@ -199,6 +225,8 @@ export const INVENTORY_SLOTS = 9;
  * Long enough to swallow a wave dying together, short enough that two separate
  * kills a second apart still read as two events.
  */
+/** Avisos a la vez, como mucho. El quinto echa al más viejo. */
+const TOASTS_MOST = 4;
 const GOLD_COALESCE_MS = 550;
 
 /** Caches the last written string per element so refresh can skip no-op writes. */
@@ -269,7 +297,13 @@ const el = <K extends keyof HTMLElementTagNameMap>(
  */
 export interface CommandSlot {
   id: string;
-  kind: 'ability' | 'order' | 'levelup' | 'item';
+  /**
+   * `sell` is `item` run backwards, and it is its own kind for one reason:
+   * the card draws a glyph and a number, so a row that takes gold and a row
+   * that gives gold are the same picture. The class this produces is what
+   * makes them different colours.
+   */
+  kind: 'ability' | 'order' | 'levelup' | 'item' | 'sell';
   label: string;
   icon: IconId;
   /**
@@ -422,6 +456,16 @@ const COIN_GLYPH =
 
 export class Hud {
   readonly root: HTMLElement;
+  /**
+   * The top-left column, so a panel built elsewhere can join the stack.
+   *
+   * The draft shelf is the one that does. It used to be pinned to the same
+   * corner as this column and sat ON the Core's health, which is the lose
+   * condition: the one panel that must never be covered. Stacked, it cannot
+   * be, at any root font size.
+   */
+  readonly leftColumn: HTMLElement;
+  private readonly waveLabel: TextCell;
   private readonly waveValue: TextCell;
   private readonly waveTimer: TextCell;
   private readonly goldValue: TextCell;
@@ -436,7 +480,11 @@ export class Hud {
   private readonly corePips: HTMLElement;
   private readonly minimapBox: HTMLElement;
   private readonly commandEl: HTMLElement;
+  /** La caja entera, para marcarla cuando lo que muestra es una tienda. */
+  private commandBox!: HTMLElement;
   private readonly commandTitle: TextCell;
+  private readonly commandNote: TextCell;
+  private readonly commandNoteEl: HTMLElement;
   private readonly inventoryEl: HTMLElement;
   /**
    * What each slot currently holds, so a click knows what it used and a drag
@@ -451,6 +499,9 @@ export class Hud {
   private readonly onCommand: (id: string) => void;
   private readonly onGiveGold: (toId: number, amount: number) => void;
   private readonly onGiveItem: (toId: number, itemId: string) => void;
+  private readonly onDropItem: (itemId: string) => void;
+  private readonly advanceButton: HTMLButtonElement;
+  private advanceShown = false;
   private readonly alliesEl: HTMLElement;
   private allyCards: {
     root: HTMLElement;
@@ -490,6 +541,7 @@ export class Hud {
   private readonly defeatTitle: TextCell;
   private readonly defeatReason: TextCell;
   private readonly toasts: HTMLElement;
+  private readonly toastCells: { node: HTMLElement; key: string; times: number; timer: number }[] = [];
   private renderedInventory = '';
   private readonly statsEl: HTMLElement;
   private readonly statCells = new Map<StatRowId, TextCell>();
@@ -517,6 +569,7 @@ export class Hud {
       command: (id: string) => void;
       giveGold?: (toId: number, amount: number) => void;
       giveItem?: (toId: number, itemId: string) => void;
+      dropItem?: (itemId: string) => void;
     } = {
       useItem: () => {},
       command: () => {},
@@ -526,6 +579,7 @@ export class Hud {
     this.onCommand = callbacks.command;
     this.onGiveGold = callbacks.giveGold ?? (() => {});
     this.onGiveItem = callbacks.giveItem ?? (() => {});
+    this.onDropItem = callbacks.dropItem ?? (() => {});
     this.root = el('div', 'hud');
 
     // ── Top left: the Core, and under it the team-mates.
@@ -535,6 +589,7 @@ export class Hud {
     // fixed offset either overlaps it or floats away from it at some window
     // size; stacked, they cannot.
     const leftColumn = el('div', 'hud-left');
+    this.leftColumn = leftColumn;
     const core = el('div', 'hud-core ui-panel ui-gilt');
     core.appendChild(el('div', 'label', 'Integridad del Núcleo'));
     this.corePips = el('div', 'pips');
@@ -553,7 +608,8 @@ export class Hud {
     const wave = el('div', 'hud-wave ui-panel ui-gilt');
     this.waveBanner = wave;
     const waveLabelBox = el('div');
-    waveLabelBox.appendChild(el('div', 'label', 'Oleada'));
+    const waveLabelEl = el('div', 'label', 'Oleada');
+    waveLabelBox.appendChild(waveLabelEl);
     const waveValueEl = el('div', 'value', '0 / 60');
     waveLabelBox.appendChild(waveValueEl);
     wave.appendChild(waveLabelBox);
@@ -561,8 +617,31 @@ export class Hud {
     const timerEl = el('div', 'timer', '--:--');
     wave.appendChild(timerEl);
     this.root.appendChild(wave);
+    this.waveLabel = new TextCell(waveLabelEl);
     this.waveValue = new TextCell(waveValueEl);
     this.waveTimer = new TextCell(timerEl);
+
+    // ── "Next wave", under the banner and centred on it.
+    //
+    // The owner's complaint was about the first ten minutes: a wave dies in
+    // fifteen seconds and the clock still owes you thirty, with nothing to
+    // spend them on. The button does not skip anything -- it brings the
+    // countdown to zero and the ordinary path takes over from there, draft
+    // included -- so the wave still arrives the way it always does.
+    //
+    // A sibling of the banner rather than a child, because the banner is a
+    // gilt plate and this is not: a button inside the frame would read as part
+    // of the readout rather than as something to press.
+    const advance = el('button', 'hud-wave-advance is-hidden') as HTMLButtonElement;
+    advance.type = 'button';
+    advance.textContent = 'Siguiente oleada';
+    advance.addEventListener('click', () => this.onCommand('wave.advance'));
+    setTip(advance, {
+      head: 'Siguiente oleada',
+      body: 'Acaba la espera y llama ya a la oleada. Primero repartirá las cartas.',
+    });
+    this.root.appendChild(advance);
+    this.advanceButton = advance;
 
     // ── Sabotage strip, under the banner: what the rival has done to this
     //    team and what this team has done to the rival, with time left.
@@ -571,10 +650,25 @@ export class Hud {
 
     // ── Resources (top right)
     const res = el('div', 'hud-resources');
-    const goldBox = el('div', 'res gold ui-panel');
+    // El oro es con lo que se compran los pertrechos, así que el contador es
+    // también la puerta de su tienda --- igual que el de influencia lo es de
+    // la de sabotaje, justo debajo. Esto no es una comodidad: en un teléfono
+    // no hay teclado, y sin esta puerta la tienda de pertrechos no se podía
+    // abrir de ninguna manera. Comprobado el 12 de diciembre de 2026 con
+    // `node tools/movil-check.mjs`.
+    //
+    // Abre para MIRAR esté donde esté el héroe; comprar sigue pidiendo estar
+    // cerca del mostrador, que es la regla de siempre y la que el dueño pidió.
+    const goldBox = el('button', 'res gold ui-panel is-shop');
+    goldBox.type = 'button';
     goldBox.appendChild(el('span', 'dot'));
     const goldEl = el('span', undefined, '0');
     goldBox.appendChild(goldEl);
+    setTip(goldBox, {
+      head: 'Oro',
+      body: 'Clic para ver la tienda de pertrechos. Para comprar hay que estar cerca de ella.',
+    });
+    goldBox.addEventListener('click', () => callbacks.command('shop.hero'));
     // Influence is what sabotage is bought with, so the counter is also the
     // door to it: the shop can be used from anywhere on the field, and a
     // player who has to walk home to press a button cannot use that.
@@ -784,6 +878,18 @@ export class Hud {
         if (!entry || ev.button !== 0) return;
         this.beginDrag(slot, ev, entry.itemId);
       });
+      // Right-click drops it where you stand.
+      //
+      // The gesture is free -- the left button already drinks and already
+      // drags to an ally -- and it is the only way to hand something to a
+      // team-mate who is not standing next to you, or to make room for a
+      // purchase without walking home. The item stays on the ground and
+      // either of you can pick it up.
+      slot.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        const entry = this.renderedInventoryItems[i];
+        if (entry) this.onDropItem(entry.itemId);
+      });
       this.inventoryEl.appendChild(slot);
     }
     invBox.appendChild(this.inventoryEl);
@@ -793,7 +899,10 @@ export class Hud {
     // orders and abilities, or a shop's stock. Built empty and filled by
     // `refresh` from `model.command`, so the HUD owns no game rules.
     const cmdBox = el('div', 'hud-box box-command ui-panel ui-gilt');
+    this.commandBox = cmdBox;
     this.commandTitle = new TextCell(cmdBox.appendChild(el('div', 'box-title', 'Órdenes')));
+    this.commandNoteEl = cmdBox.appendChild(el('div', 'box-note'));
+    this.commandNote = new TextCell(this.commandNoteEl);
     this.commandEl = el('div', 'hud-command');
     cmdBox.appendChild(this.commandEl);
     bar.appendChild(cmdBox);
@@ -1056,9 +1165,40 @@ export class Hud {
   }
 
   notify(text: string, severity: 'info' | 'warn' | 'danger' | 'reward'): void {
-    const node = el('div', `toast ${severity}`, text);
-    this.toasts.appendChild(node);
-    setTimeout(() => node.remove(), 2600);
+    // Un aviso repetido no es otro aviso: es el mismo, con la cuenta al lado.
+    // Una columna colándose en el Núcleo escribía la misma frase una vez por
+    // cuerpo y tapaba el combate justo cuando más falta hacía verlo.
+    const key = `${severity}|${text}`;
+    let cell = this.toastCells.find((t) => t.key === key);
+    if (cell) {
+      cell.times++;
+      cell.node.dataset.times = `×${cell.times}`;
+      clearTimeout(cell.timer);
+    } else {
+      const node = el('div', `toast ${severity}`);
+      // Como texto y nunca como HTML: aquí llegan los nombres de los demás
+      // jugadores, y un nombre puede ser cualquier cosa que alguien escriba.
+      node.textContent = text;
+      cell = { node, key, times: 1, timer: 0 };
+      this.toastCells.push(cell);
+      this.toasts.appendChild(cell.node);
+      while (this.toastCells.length > (window.innerHeight < 520 ? 2 : TOASTS_MOST)) {
+        this.dropToast(this.toastCells[0]!);
+      }
+    }
+    const shown = cell;
+    cell.timer = window.setTimeout(() => {
+      shown.node.classList.add('is-leaving');
+      shown.timer = window.setTimeout(() => this.dropToast(shown), 200);
+    }, 2400);
+    cell.node.classList.remove('is-leaving');
+  }
+
+  private dropToast(cell: { node: HTMLElement; timer: number }): void {
+    clearTimeout(cell.timer);
+    cell.node.remove();
+    const i = this.toastCells.findIndex((t) => t === cell);
+    if (i >= 0) this.toastCells.splice(i, 1);
   }
 
   /**
@@ -1104,15 +1244,27 @@ export class Hud {
     // Past the last authored wave the count says nothing; that the match is in
     // overtime says everything.
     const sudden = model.wave > model.waveTotal;
-    this.waveValue.set(sudden ? 'MUERTE SÚBITA' : `${model.wave} / ${model.waveTotal}`);
+    this.waveLabel.set(sudden ? 'Prórroga' : 'Oleada');
+    this.waveValue.set(sudden ? String(model.wave - model.waveTotal) : `${model.wave} / ${model.waveTotal}`);
     this.waveBanner.classList.toggle('is-sudden', sudden);
+    // El tramo final: un halo rojo recorriendo el borde del recuadro. Se
+    // enciende en la 50 y ya no se apaga --- las trompetas anuncian el cambio
+    // una vez, y esto recuerda durante las diez oleadas que quedan en qué
+    // tramo se está jugando.
+    this.waveBanner.classList.toggle('is-final', model.wave >= FINAL_WAVE_FROM);
     this.waveTimer.set(
       model.countdown < 0
-        ? 'En curso'
+        ? model.leftToWin >= 0
+          ? `Quedan ${model.leftToWin}`
+          : 'En curso'
         : `${String(Math.floor(model.countdown / 60)).padStart(2, '0')}:${String(
             Math.floor(model.countdown % 60),
           ).padStart(2, '0')}`,
     );
+    if (this.advanceShown !== model.canAdvance) {
+      this.advanceShown = model.canAdvance;
+      this.advanceButton.classList.toggle('is-hidden', !model.canAdvance);
+    }
     this.goldValue.set(String(Math.floor(model.gold)));
     this.influenceValue.set(String(Math.floor(model.influence)));
 
@@ -1167,6 +1319,11 @@ export class Hud {
 
     // ── Command card
     this.commandTitle.set(model.command.title);
+    // Sin nota, la línea no ocupa sitio: se quita del flujo en vez de quedarse
+    // vacía, o la rejílla bailaría un píxel cada vez que entra y sale.
+    this.commandNote.set(model.command.note ?? '');
+    this.commandNoteEl.classList.toggle('is-hidden', !model.command.note);
+    this.commandBox.classList.toggle('is-shop', model.command.shop);
     // Rebuild only when the slot set itself changed, not on cooldown ticks or
     // affordability flips — those are applied in place below.
     const signature = model.command.slots.map((s) => s.id + s.icon + (s.hotkey ?? '')).join('|');
@@ -1356,6 +1513,11 @@ export class Hud {
 }
 
 export interface HudOptions {
+  /**
+   * A panel to stack under the Core and the allies, built by whoever owns it.
+   * The HUD only lends it the slot; it never touches its contents.
+   */
+  underCore?: HTMLElement;
   mount: HTMLElement;
   model: HudModel;
   showStats: boolean;
@@ -1368,6 +1530,8 @@ export interface HudOptions {
   giveGold: (toId: EntityId, amount: number) => void;
   /** Hands one item to a team-mate; it lands at their feet if they are full. */
   giveItem: (toId: EntityId, itemId: string) => void;
+  /** Puts one carried item on the ground where the hero stands. */
+  dropItem: (itemId: string) => void;
   /** The local player's team; messages addressed to the other team are hidden. */
   localTeam: () => TeamId;
   /** Unit the player has clicked, drawn with a target reticle. */
@@ -1465,7 +1629,9 @@ export class HudModule implements GameModule {
       command: (id) => this.opts.command(id),
       giveGold: (toId, amount) => this.opts.giveGold(toId, amount),
       giveItem: (toId, itemId) => this.opts.giveItem(toId, itemId),
+      dropItem: (itemId) => this.opts.dropItem(itemId),
     });
+    if (this.opts.underCore) this.hud.leftColumn.appendChild(this.opts.underCore);
     this.opts.mount.appendChild(this.hud.root);
 
     // Mounted on the UI root rather than inside the HUD, so it floats above
@@ -1473,7 +1639,8 @@ export class HudModule implements GameModule {
     this.tooltip = new Tooltip(this.opts.mount);
 
     this.world = new WorldHud((x, z) => terrain.heightAt(x, z));
-    this.hud.root.appendChild(this.world.canvas);
+    // Debajo de todo lo demás: la última tapaba los avisos con la barra de vida.
+    this.hud.root.prepend(this.world.canvas);
     this.setHomeTeam(0);
 
     // Into the bar's first box, not loose in the corner: the minimap is one of
@@ -1488,7 +1655,9 @@ export class HudModule implements GameModule {
     this.hint.className = 'hud-hint ui-panel';
     this.hint.innerHTML =
       '<b>Clic derecho</b> mover o atacar · <b>Q W E R</b> habilidades · ' +
-      '<b>S</b> tienda de sabotaje · <b>H</b> mantener posición · ' +
+      '<b>S</b> tienda de influencia · <b>Esc</b> cerrar la tienda · ' +
+      '<b>H</b> mantener posición · ' +
+      '<b>Ctrl+1..9</b> asignar grupo · <b>1..9</b> recuperarlo · ' +
       '<b>Flechas</b> / bordes desplazar · <b>Rueda</b> zoom · ' +
       '<b>Espacio</b> pausa · <b>A</b> atacar en movimiento · <b>F</b> centrar en héroe';
     this.hud.root.appendChild(this.hint);
@@ -1512,13 +1681,30 @@ export class HudModule implements GameModule {
       if (team !== undefined && team !== this.opts.localTeam()) return;
       this.hud.notify(text, severity);
     });
-    ctx.bus.on('unit:damage', ({ amount, crit, type, pos }) => {
+    ctx.bus.on('unit:damage', ({ amount, crit, type, pos, targetId, abilityId }) => {
       if (playback.fastForward) return;
-      this.world.addNumber(pos, amount, crit, type);
+      const kind =
+        targetId === this.opts.playerHeroId()
+          ? 'taken'
+          : abilityId === 'draft.fuego' || abilityId === 'draft.veneno'
+            ? 'tick'
+            : 'dealt';
+      const tint = abilityId?.startsWith('draft.rayo')
+        ? '#ffe066'
+        : abilityId?.startsWith('draft.veneno')
+          ? '#a6dd5a'
+          : undefined;
+      this.world.addNumber(pos, amount, crit, type, kind, tint);
+    });
+    // Lo que se ha comido la coraza, en color de hielo: sin esto un golpe
+    // absorbido y un golpe que no ha existido se ven igual.
+    ctx.bus.on('unit:ward', ({ absorbed, pos }) => {
+      if (playback.fastForward || absorbed < 1) return;
+      this.world.addNumber(pos, absorbed, false, 2 as DamageType, 'tick', '#9fe2ff');
     });
     ctx.bus.on('unit:heal', ({ amount, pos }) => {
       if (playback.fastForward) return;
-      this.world.addNumber(pos, amount, false, 0 as DamageType, true);
+      this.world.addNumber(pos, amount, false, 0 as DamageType, 'heal');
     });
     ctx.bus.on('unit:miss', ({ pos }) => {
       if (!playback.fastForward) this.world.addMiss(pos);

@@ -54,23 +54,12 @@ export const GSHAPE = {
 
 const GRID = 16;
 
-const VERT = /* glsl */ `
-attribute vec3 iCenter;    // x, lift above ground, z
-attribute vec3 iSize;      // half extent x, half extent z, yaw
-attribute vec3 iColor;
-attribute vec4 iParams;    // alpha, shape, p0, p1
-attribute vec2 iExtra;     // p2, decal layer
-
+/** Altura del suelo en un punto, leída del mapa de `makeHeightField`. */
+export const GROUND_HEIGHT = /* glsl */ `
 uniform sampler2D uHeight;
 uniform vec2 uHeightMin;
 uniform vec2 uHeightSize;
 uniform vec2 uHeightRange;
-
-varying vec2 vLocal;
-varying vec3 vColor;
-varying vec4 vParams;
-varying vec2 vExtra;
-varying float vSlope;
 
 float heightAt(vec2 world) {
   vec2 huv = clamp((world - uHeightMin) / uHeightSize, 0.0, 1.0);
@@ -78,6 +67,22 @@ float heightAt(vec2 world) {
   // 16-bit height split across R (coarse) and G (fine); see makeHeightField.
   return uHeightRange.x + (hs.r + hs.g / 255.0) * uHeightRange.y;
 }
+`;
+
+const VERT = /* glsl */ `
+attribute vec3 iCenter;    // x, lift above ground, z
+attribute vec3 iSize;      // half extent x, half extent z, yaw
+attribute vec3 iColor;
+attribute vec4 iParams;    // alpha, shape, p0, p1
+attribute vec2 iExtra;     // p2, decal layer
+
+varying vec2 vLocal;
+varying vec3 vColor;
+varying vec4 vParams;
+varying vec2 vExtra;
+varying float vSlope;
+
+${GROUND_HEIGHT}
 
 void main() {
   // Local coordinates in [-1,1], before yaw, so the fragment shader can reason
@@ -245,6 +250,10 @@ void main() {
   // qualifier in GLSL ES 3.0 and the shader will not compile.)
   float level = 1.0 - smoothstep(0.45, 1.15, vSlope);
   a *= shape == 9 ? level : mix(1.0, level, 0.55);
+  // A partir de aquí ya no es una rampa, es un muro: nadie puede pisarlo, así
+  // que no pintarlo no esconde ningún peligro. Sin esto los anillos grandes
+  // subían por la pared como una raya de luz vertical.
+  a *= 1.0 - smoothstep(1.25, 1.9, vSlope);
 
   if (a < 0.004) discard;
   gl_FragColor = vec4(col, a);

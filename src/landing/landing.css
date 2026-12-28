@@ -315,6 +315,41 @@ a {
   filter: saturate(0.92) contrast(1.08) brightness(0.86);
 }
 
+/* The hero loop, over the still.
+   Same crop, same grade and same settle as the image under it, so when the
+   video fades in nothing jumps: the two frames are the same picture, because
+   the poster IS frame one of the take (see tools/landing-video.mjs).
+   It starts transparent and is only revealed once the browser says it is
+   actually playing — a video that stalls leaves the still in place rather than
+   a black rectangle. */
+.hero-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 52% 52%;
+  filter: saturate(0.92) contrast(1.08) brightness(0.86);
+  opacity: 0;
+  /* Long enough to hide the handover between the two copies, and the one
+     place on this page where a slow fade is right: it is a dissolve between
+     two takes, not a UI response. */
+  transition: opacity 700ms var(--ease-out);
+  pointer-events: none;
+}
+
+.hero-video.is-playing {
+  opacity: 1;
+}
+
+/* Nothing moves if the reader asked for nothing to move. The script does not
+   even fetch the file in that case; this is the belt to that braces. */
+@media (prefers-reduced-motion: reduce) {
+  .hero-video {
+    display: none;
+  }
+}
+
 .hero-media::after {
   content: '';
   position: absolute;
@@ -585,25 +620,27 @@ a {
     border-color 220ms ease;
 }
 
-/* No character photography here, deliberately. The models are still
-   procedural and at portrait distance they read as faceted cardboard, which
-   would make four cards in a row the weakest thing on the page. What the game
-   does have at full quality is its iconography, so each hero is introduced by
-   its crest colour and the four ability glyphs the HUD actually draws. */
-.hero-card-crest {
-  display: grid;
-  place-items: center;
-  height: 7.5rem;
-  color: var(--card-accent);
-  background:
-    radial-gradient(120% 90% at 50% 120%, color-mix(in srgb, var(--card-accent) 22%, transparent), transparent 70%),
-    linear-gradient(160deg, color-mix(in srgb, var(--card-primary) 88%, #000), var(--ink-2));
-  border-bottom: 1px solid var(--edge);
-}
+/* The painted portrait the HUD already draws, one per hero.
+   This slot used to hold a crest glyph, and the note here said character art
+   was off the table because the models were procedural and read as faceted
+   cardboard at portrait distance. That was true of the MODELS and is still
+   true of them. It was never true of `public/portraits/portrait_*.png`, which
+   are painted busts and are what the hero box in the game shows. A page about
+   four heroes that never shows a face was the weakest thing on it.
 
-.hero-card-crest svg {
-  fill: currentColor;
-  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6));
+   The card images are composited by tools, not here: each portrait is laid
+   over its own tinted wash with a halo and a foot vignette, so the art and
+   the card frame share a colour and the name has somewhere dark to sit. */
+.hero-card-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-bottom: 1px solid var(--edge);
+  /* The wash in the image already ends near the panel colour, so the seam
+     between art and body disappears instead of being a line across the card. */
+  background: linear-gradient(160deg, color-mix(in srgb, var(--card-primary) 88%, #000), var(--ink-2));
 }
 
 .hero-card-kit {
@@ -708,7 +745,10 @@ a {
 
 .modes {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Four now that Solo is named. Auto-fit rather than a fixed four, so the row
+     breaks into two and two on a narrow column instead of squeezing
+     "Tu contra las sesenta oleadas" into something unreadable. */
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
   gap: 1rem;
   margin-top: 1rem;
 }

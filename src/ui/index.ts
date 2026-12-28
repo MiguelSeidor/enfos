@@ -11,6 +11,9 @@ import './pause.css';
 // Last, so the touch layouts win every cascade tie against the three files
 // above without having to reach for !important to do it.
 import './mobile.css';
+// The planner's own plate. After mobile.css because it is a full-screen
+// panel of its own and nothing above it has rules for `.sim-*`.
+import './simulator.css';
 
 export {
   Hud,
@@ -26,6 +29,16 @@ export { WorldHud } from './worldHud';
 export { TitleScreen, type MenuAction } from './menu';
 export { icon, drawCrest, type IconId } from './icons';
 export { HeroSelect, type HeroCard, type HeroCardAbility } from './heroSelect';
+export {
+  DraftSimulator,
+  type SimCard,
+  type SimEvolution,
+  type SimHero,
+  type SimAbility,
+  type SimReaction,
+  type SimRules,
+  type SimElement,
+} from './simulator';
 export { ShopPanel, type ShopCallbacks } from './shop';
 export { OptionsPanel, loadSettings, type Settings } from './options';
 

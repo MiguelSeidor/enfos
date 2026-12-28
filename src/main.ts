@@ -10,7 +10,7 @@
  */
 
 import * as THREE from 'three';
-import { Engine, createMatchState } from '@/core/engine';
+import { Engine, createMatchState, SIM_STEP } from '@/core/engine';
 import { RenderModule } from '@/render/renderer';
 import { RtsCamera } from '@/render/camera';
 import {
@@ -41,6 +41,17 @@ import {
   type InvocationId,
   duoSetup,
   type MatchSetup,
+  DRAFT_CARDS,
+  EVOLUTIONS,
+  ELEMENT_CARD,
+  REACTION_TABLE,
+  RELIC_SLOTS,
+  RELIC_DRAFT_EVERY_WAVES,
+  OFFER_SIZE,
+  requirementCards,
+  requirementMet,
+  requirementText,
+  type DraftRequirement,
 } from '@/gameplay';
 import type { NetSession } from '@/net/session';
 import { TargetingOverlay } from '@/ui/targeting';
@@ -49,20 +60,35 @@ import { Lobby } from '@/ui/lobby';
 import { HERO_KEYS, type WaitingPlayer } from '@/net/protocol';
 import { loadResume, clearResume, markResync } from '@/net/resume';
 import { NetOverlay } from '@/ui/netOverlay';
+import { SoundGate } from '@/ui/soundGate';
 import { playback } from '@/core/playback';
 import { createVfxModules } from '@/vfx';
+import { effectTuning, REDUCED_DENSITY } from '@/vfx/tuning';
 import { AudioModule } from '@/audio/audio';
 import { prepareImportedCharacters } from '@/units/build/importedCharacter';
 import { preloadParts } from '@/units/build/parts';
 import { preloadAuthored } from '@/units/build/authoredCharacter';
-import { HeroSelect, type HeroCard, type CommandSlot } from '@/ui';
+import { preloadProps } from '@/world/propGeometry';
+import {
+  HeroSelect,
+  DraftSimulator,
+  type HeroCard,
+  type CommandSlot,
+  type SimCard,
+  type SimElement,
+  type SimHero,
+} from '@/ui';
 import { LevelPanel } from '@/ui/levelPanel';
-import { T1_STOCK, T2_STOCK, SUMMON_COST } from '@/economy/items';
+import { DraftPanel } from '@/ui/draft';
+import { DraftShelf } from '@/ui/draftShelf';
+import { draftCard } from '@/gameplay/draft';
+import { T1_STOCK, T2_STOCK, SUMMON_COOLDOWN, SUMMON_COST } from '@/economy/items';
 import type { ShopKind } from '@/economy/economy';
 import { landmark, type LandmarkKind } from '@/world/layout';
 import { runtimeOf } from '@/gameplay/units';
 import { TerrainKey, RenderKey, UiKey, CombatKey } from '@/core/services';
 import { UnitKind } from '@/core/contracts';
+import { unirCifras } from '@/ui/cifras';
 import {
   createUiRoot,
   createHudModel,
@@ -101,7 +127,25 @@ async function main(): Promise<void> {
   const rtsCamera = new RtsCamera(window.innerWidth / window.innerHeight);
 
   const params = new URLSearchParams(location.search);
-  const seed = Number(params.get('seed') ?? 20260812);
+  /**
+   * The match seed, and why it is rolled rather than written down.
+   *
+   * It used to be `Number(params.get('seed') ?? 20260812)`: a constant. Every
+   * match anybody ever played without typing `?seed=` into the address bar was
+   * the SAME match -- the same wave composition, the same elite promotions,
+   * and above all the same three cards on every draft table, because
+   * `DraftModule.roll` derives the offer from `draft:<seed>:<hero>:<index>`.
+   * The owner reported it from the other side: "SIEMPRE me salen las mismas
+   * cartas/reliquias a elegir". He was right, and it was not the weighting.
+   *
+   * `?seed=N` still pins it, which is what the QA page, the determinism tests
+   * and every measured run in docs/BALANCE_TORRETA.md depend on. Without the
+   * parameter each match rolls its own, so losing and pressing play again is a
+   * new game rather than the same one.
+   */
+  const pinnedSeed = params.has('seed') ? Number(params.get('seed')) : null;
+  const rollSeed = (): number => pinnedSeed ?? (Math.floor(Math.random() * 0x7ffffffe) + 1);
+  const seed = pinnedSeed ?? 20260812;
   const isQa = params.get('qa') === '1';
   /** Authoring mode: the map is loaded but no match is started. */
   const isEdit = params.has('edit');
@@ -140,6 +184,21 @@ async function main(): Promise<void> {
   uiRoot.appendChild(pauseButton);
 
   /**
+   * Settings, mid-match.
+   *
+   * The panel has existed for a long time and Escape has always opened it, but
+   * a keyboard shortcut nobody is told about is not a feature -- the owner
+   * asked for the button because there was no way to find the music volume
+   * without leaving the match. The listener is attached further down, where
+   * the panel it opens is actually built.
+   */
+  const settingsButton = document.createElement('button');
+  settingsButton.className = 'pause-button settings-button is-hidden';
+  settingsButton.title = 'Ajustes (Esc)';
+  settingsButton.textContent = '⚙';
+  uiRoot.appendChild(settingsButton);
+
+  /**
    * Surrender, and the plate that asks whether the player means it.
    *
    * Conceding is a `forfeit` command like any other, so online it reaches every
@@ -176,6 +235,13 @@ async function main(): Promise<void> {
   });
   const netOverlay = new NetOverlay();
   uiRoot.appendChild(netOverlay.root);
+  // Declared here, started once the audio module exists: the chip is the one
+  // visible sign that the browser is still holding the sound back. The audio
+  // module is built much later in this function, so the chip reads it through
+  // a hook rather than capturing a module that does not exist yet.
+  let audioState: () => string | null = () => null;
+  const soundGate = new SoundGate({ state: () => audioState() });
+  uiRoot.appendChild(soundGate.root);
   installUiScaling();
 
   const hudModel = createHudModel();
@@ -190,8 +256,28 @@ async function main(): Promise<void> {
     present: (alpha, dt) => renderModule.render(alpha, dt),
   });
 
+  /**
+   * What the hero has drafted, kept on screen while they play.
+   *
+   * Built here rather than beside the draft screen because the HUD needs it
+   * when it builds its left column: the shelf goes UNDER the Core's health,
+   * stacked, instead of floating over the one panel the player must never
+   * lose sight of.
+   */
+  const draftShelf = new DraftShelf({
+    holdings: () => {
+      const h = gameplay?.match.playerHero;
+      return h ? gameplay!.draft.holdings(h.id) : [];
+    },
+    evolutions: () => {
+      const h = gameplay?.match.playerHero;
+      return h ? gameplay!.draft.evolutionsOf(h.id) : [];
+    },
+  });
+
   const hudModule = new HudModule({
     mount: uiRoot,
+    underCore: draftShelf.root,
     model: hudModel,
     showStats,
     statsSource: () => ({
@@ -222,6 +308,7 @@ async function main(): Promise<void> {
     useItem: (itemId) => sendCommand({ kind: 'use', itemId }),
     giveGold: (toId, amount) => sendCommand({ kind: 'giveGold', toId, amount }),
     giveItem: (toId, itemId) => sendCommand({ kind: 'giveItem', toId, itemId }),
+    dropItem: (itemId) => sendCommand({ kind: 'drop', itemId }),
     command: (id) => {
       if (id === 'match.leave') {
         // A clean slate: every module, the server connection and the room go
@@ -254,6 +341,18 @@ async function main(): Promise<void> {
       }
       if (id === 'shop.sabotage') {
         requestShopOpen('sabotage');
+        return;
+      }
+      if (id === 'shop.hero') {
+        requestShopOpen('hero');
+        return;
+      }
+      if (id === 'wave.advance') {
+        sendCommand({ kind: 'advanceWave' });
+        return;
+      }
+      if (id.startsWith('sell.')) {
+        sendCommand({ kind: 'sell', itemId: id.slice(5) });
         return;
       }
       if (id === 'shop.close') {
@@ -359,6 +458,8 @@ async function main(): Promise<void> {
     localTeam: () => gameplay?.match.localTeam ?? 0,
   });
   engine.add(audio);
+  audioState = () => audio.state;
+  soundGate.start();
 
   // Before initAll, not after: module init builds characters (the showcase does
   // it immediately), character building is synchronous, and a rigid part that
@@ -366,6 +467,9 @@ async function main(): Promise<void> {
   // and, for creeps, baked into a VAT texture.
   await preloadParts();
   await preloadAuthored();
+  // The KayKit dungeon props. Resolves even when the file is absent, so a
+  // build without the pack falls back to the procedural shapes.
+  await preloadProps();
 
   await engine.initAll(setBootProgress);
 
@@ -397,13 +501,20 @@ async function main(): Promise<void> {
     surrenderButton.classList.add('is-hidden');
     surrenderOverlay.classList.add('is-hidden');
     pauseButton.classList.add('is-hidden');
+    settingsButton.classList.add('is-hidden');
   });
 
-  engine.ctx.bus.on('camera:shake', ({ intensity, duration, team }) => {
-    if (playback.fastForward) return;
+  /** Lo que diga Opciones. Se rellena al aplicarlas, más abajo. */
+  let shakeEnabled = true;
+  engine.ctx.bus.on('camera:shake', ({ intensity, duration, team, heroId }) => {
+    if (playback.fastForward || !shakeEnabled) return;
     // A shake addressed to a team belongs to that team's screens only: the
     // rival's Core being hit must not rattle this player's camera.
     if (team !== undefined && gameplay && team !== gameplay.match.localTeam) return;
+    // And one addressed to a hero belongs to that hero's player. A relic is
+    // bought by one person; the ally beside them did not buy it and should not
+    // feel it.
+    if (heroId !== undefined && gameplay && heroId !== gameplay.match.playerHero?.id) return;
     rtsCamera.shake(intensity, duration);
   });
 
@@ -472,10 +583,12 @@ async function main(): Promise<void> {
     const ui = engine.ctx.services.get(UiKey);
     if (gameplay.abilities.cooldownLeft(h.id, def.id) > 0) {
       ui.notify(`${def.name} aún no está lista`, 'warn');
+      audio.play('ui.denied');
       return;
     }
     if (h.mana < def.manaCost) {
       ui.notify('Maná insuficiente', 'warn');
+      audio.play('ui.denied');
       return;
     }
     setAttackMove(false);
@@ -509,8 +622,15 @@ async function main(): Promise<void> {
   const beginSummon = (): void => {
     const h = gameplay?.match.playerHero;
     if (!gameplay || !h || !h.alive) return;
+    const wait = gameplay.sabotage.summonCooldownLeft(h.id);
+    if (wait > 0) {
+      engine.ctx.services.get(UiKey).notify(`Aún no puedes convocar, faltan ${Math.ceil(wait)} s`, 'warn');
+      audio.play('ui.denied');
+      return;
+    }
     if (h.influence < SUMMON_COST) {
       engine.ctx.services.get(UiKey).notify('Influencia insuficiente', 'warn');
+      audio.play('ui.denied');
       return;
     }
     setAttackMove(false);
@@ -608,7 +728,16 @@ async function main(): Promise<void> {
     () => aiming !== null,
     cancelAim,
     () => requestShopOpen('sabotage'),
+    () => {
+      if (openShopKind === null) return false;
+      closeShop();
+      return true;
+    },
     () => summonOrder('hold'),
+    // Wrapped rather than passed by name: this call site runs before the two
+    // are declared, and a closure defers the lookup to the keypress.
+    (slot) => bindGroup(slot),
+    (slot) => recallGroup(slot),
   );
   let selectedUnit: number | null = null;
   let hoveredUnit: number | null = null;
@@ -620,6 +749,142 @@ async function main(): Promise<void> {
    * object would be an order sent to a corpse.
    */
   const selectedSummons = new Set<number>();
+  /**
+   * Control groups, on the digit keys.
+   *
+   * A slot stores WHAT the focus was, not a camera position and not a unit id
+   * where an id would rot:
+   *
+   *  - the hero is `{ kind: 'hero' }`, resolved to whoever is the player's
+   *    hero at the moment of recall, so the binding survives its death and
+   *    the respawn that follows;
+   *  - a shop is its kind, which is a fact about the map and cannot die;
+   *  - a pack of conjured creeps is the list of ids, which is the one thing
+   *    here that is genuinely mortal. Recall drops the dead; when the last of
+   *    them is gone the slot goes with it.
+   *
+   * Recall opens the HUD and leaves the camera alone — a player who is
+   * watching the rival's Core and presses 1 wants to see their hero's bars,
+   * not to be yanked across the map. Pressing the key again, with that slot
+   * already the focus, is what moves the view. This is the convention every
+   * RTS uses and it beats a double-press window, which has to guess at how
+   * fast the player's second press was.
+   */
+  type GroupFocus =
+    | { kind: 'hero' }
+    | { kind: 'shop'; shop: ShopKind }
+    | { kind: 'summons'; ids: number[] };
+  const groups = new Map<number, GroupFocus>();
+  let activeGroup: number | null = null;
+
+  /** Binds a digit to whatever the player is commanding right now. */
+  const bindGroup = (slot: number): void => {
+    const ui = engine.ctx.services.get(UiKey);
+    let focus: GroupFocus;
+    if (selectedSummons.size > 0) {
+      focus = { kind: 'summons', ids: [...selectedSummons] };
+    } else if (openShopKind !== null) {
+      focus = { kind: 'shop', shop: openShopKind };
+    } else {
+      focus = { kind: 'hero' };
+    }
+    groups.set(slot, focus);
+    activeGroup = slot;
+    const what =
+      focus.kind === 'hero'
+        ? 'tu héroe'
+        : focus.kind === 'shop'
+          ? focus.shop === 'hero' ? 'la tienda de pertrechos (T1)' : 'la tienda de influencia (T2)'
+          : `${focus.ids.length} convocados`;
+    ui.notify(`${slot} — ${what}`, 'info');
+  };
+
+  /** Where a slot's focus stands, for the camera. Null if it has gone. */
+  const groupAt = (focus: GroupFocus): { x: number; z: number } | null => {
+    if (focus.kind === 'hero') {
+      const h = gameplay?.match.playerHero;
+      return h ? { x: h.pos.x, z: h.pos.z } : null;
+    }
+    if (focus.kind === 'shop') {
+      const mark = landmark(focus.shop === 'hero' ? 'shopProgression' : 'shopSabotage');
+      return { x: homeSign() * mark.u, z: mark.v };
+    }
+    let x = 0;
+    let z = 0;
+    let n = 0;
+    for (const id of focus.ids) {
+      const u = engine.ctx.match.units.get(id);
+      if (!u?.alive) continue;
+      x += u.pos.x;
+      z += u.pos.z;
+      n++;
+    }
+    return n > 0 ? { x: x / n, z: z / n } : null;
+  };
+
+  /**
+   * Is this slot's focus ALREADY on screen?
+   *
+   * Se mira el estado de verdad, no un "cuál fue el último que toqué". La
+   * diferencia no es académica: `bindGroup` dejaba el hueco marcado como el
+   * activo, así que la primera pulsación del dígito después de asignarlo
+   * caía en la rama de "ya es el foco" y lo único que hacía era mover la
+   * cámara. El dueño lo contó tal cual el 12 de diciembre de 2026: Ctrl+1
+   * sobre la tienda, luego 1, y la vista iba allí pero la tienda no se abría.
+   */
+  const groupShowing = (focus: GroupFocus): boolean => {
+    if (focus.kind === 'shop') return openShopKind === focus.shop;
+    if (focus.kind === 'summons') {
+      if (openShopKind !== null) return false;
+      if (selectedSummons.size !== focus.ids.length) return false;
+      return focus.ids.every((id) => selectedSummons.has(id));
+    }
+    return openShopKind === null && selectedSummons.size === 0;
+  };
+
+  const recallGroup = (slot: number): void => {
+    const focus = groups.get(slot);
+    if (!focus) return;
+    // A pack that has died or run out its minute takes its slot with it.
+    if (focus.kind === 'summons') {
+      const alive = focus.ids.filter((id) => engine.ctx.match.units.get(id)?.alive);
+      if (alive.length === 0) {
+        groups.delete(slot);
+        if (activeGroup === slot) activeGroup = null;
+        return;
+      }
+      focus.ids = alive;
+    }
+
+    // Already on screen: this press is the one that moves the view.
+    if (groupShowing(focus)) {
+      activeGroup = slot;
+      const at = groupAt(focus);
+      if (!at) return;
+      if (focus.kind === 'hero' && gameplay?.match.playerHero) {
+        rtsCamera.follow(gameplay.match.playerHero.id);
+      } else {
+        rtsCamera.follow(null);
+        rtsCamera.setFocus(at, false);
+      }
+      return;
+    }
+
+    activeGroup = slot;
+    selectedSummons.clear();
+    if (focus.kind === 'summons') {
+      for (const id of focus.ids) selectedSummons.add(id);
+      closeShop();
+    } else if (focus.kind === 'shop') {
+      // El mostrador, abierto y con los precios a la vista. Comprar sigue
+      // pidiendo estar al lado; mirar, no.
+      requestShopOpen(focus.shop);
+    } else {
+      closeShop();
+      selectedUnit = null;
+    }
+  };
+
   /** Sends the picked pack an order. Shared by the command card and the keys. */
   const summonOrder = (
     order: 'move' | 'attackMove' | 'attack' | 'hold',
@@ -688,6 +953,10 @@ async function main(): Promise<void> {
       select: (ids) => {
         selectedSummons.clear();
         for (const id of ids) selectedSummons.add(id);
+        // Picking units out is a change of focus, and the card follows the
+        // focus. Without this a band drawn with a shop card open selected
+        // creeps the player could not see they had selected.
+        if (ids.length) closeShop();
       },
       order: summonOrder,
     },
@@ -743,6 +1012,11 @@ async function main(): Promise<void> {
       hudModel.wave = match.wave;
       hudModel.waveTotal = WAVES_TOTAL;
       hudModel.countdown = gameplay.waves.countdown;
+      hudModel.leftToWin = gameplay.waves.leftToWin;
+      // Solo only, and only once the lane is actually empty. Both rules are
+      // the wave module's; this only asks.
+      hudModel.canAdvance =
+        gameplay.match.setup.players.length === 1 && gameplay.waves.canSkip(localTeam);
       // 'victory' means some team won; whether that is this player is decided
       // here, from the winner, because every machine shares the same phase.
       hudModel.defeated =
@@ -859,6 +1133,9 @@ async function main(): Promise<void> {
       for (const id of [...selectedSummons]) {
         if (!engine.ctx.match.units.get(id)?.alive) selectedSummons.delete(id);
       }
+      // La nota es de la tienda; las demás cartas la apagan al entrar.
+      hudModel.command.note = null;
+      hudModel.command.shop = openShopKind !== null;
       if (openShopKind === null && selectedSummons.size > 0) {
         hudModel.command.title = `Convocados · ${selectedSummons.size}`;
         slots.push({
@@ -891,6 +1168,12 @@ async function main(): Promise<void> {
         const stock = openShopKind === 'hero' ? T1_STOCK : T2_STOCK;
         hudModel.command.title =
           openShopKind === 'hero' ? 'T1 · Pertrechos' : 'T2 · Sabotaje';
+        // Bajo el título, no dentro: es la diferencia entre una carta que no
+        // funciona y una carta que te dice por qué. Y el nombre del sitio no
+        // cambia porque estés lejos.
+        // Dos palabras: la línea es estrecha y cualquier frase se parte en
+        // dos. El porqué entero lo lleva cada botón apagado en su aviso.
+        hudModel.command.note = shopInReach ? null : 'Solo mirar';
         // First slot, not last: the card scrolls, and a close button that
         // scrolls out of reach is not a close button.
         slots.push({
@@ -900,12 +1183,45 @@ async function main(): Promise<void> {
           icon: 'close',
           tooltip: 'Vuelve a las órdenes del héroe.',
         });
+        // What the player is carrying, offered back at half price, ABOVE the
+        // stock rather than below it.
+        //
+        // In the same card as the stock rather than in a panel of its own: the
+        // counter is where you sell things, the card IS the counter, and a
+        // second window would be a second thing to find. Only the hero shop --
+        // the sabotage chamber sells actions, and an action that has already
+        // been fired cannot be handed back.
+        //
+        // First because the card scrolls and the stock is two dozen rows long.
+        // Below them, selling would be a feature you had to go looking for;
+        // above, it is nine rows at most and it is what you came to the
+        // counter carrying.
+        if (openShopKind === 'hero') {
+          for (const held of gameplay.economy.inventory(h)) {
+            const refund = Math.floor(held.item.cost * 0.5);
+            slots.push({
+              id: `sell.${held.item.id}`,
+              kind: 'sell',
+              label: `Vender · ${held.item.name}`,
+              icon: held.item.icon,
+              art: held.item.id,
+              tooltip:
+                `Lo devuelves al mostrador por ${refund} de oro, la mitad de lo que costó.` +
+                (held.count > 1 ? ` Llevas ${held.count}; se vende uno.` : ''),
+              cost: refund,
+              currency: 'gold',
+              disabled: !shopInReach,
+              reason: 'Acércate a la tienda',
+            });
+          }
+        }
         for (const item of stock) {
           const purse = item.currency === 'gold' ? h.gold : h.influence;
           const held = gameplay.economy.owned(h, item.id);
           // Gear is unique, so an owned piece reads as owned rather than as
           // merely unaffordable — those are different reasons to grey out.
           const owned = item.kind === 'gear' && held > 0;
+          const wait = item.id === 'sab.summon' ? gameplay.sabotage.summonCooldownLeft(h.id) : 0;
           const counterplay = 'counterplay' in item ? ` Contramedida: ${String(item.counterplay)}` : '';
           slots.push({
             id: `buy.${item.id}`,
@@ -916,15 +1232,22 @@ async function main(): Promise<void> {
             tooltip: item.description + counterplay,
             cost: item.cost,
             currency: item.currency,
+            cooldown: item.id === 'sab.summon' ? SUMMON_COOLDOWN : undefined,
+            cooldownLeft: wait,
             // Never greyed out for want of a rival. A sabotage with nobody to
             // aim at refuses itself in `SabotageModule.launch`, before the
             // purchase is charged, and says so in its own words — which is
             // better than a dead button, because the player who presses it
             // learns what the thing needs.
-            disabled: owned || purse < item.cost,
-            reason: owned
-              ? 'Ya lo llevas'
-              : `Te faltan ${Math.ceil(item.cost - purse)} de ${item.currency === 'influence' ? 'influencia' : 'oro'}`,
+            // Tres motivos distintos para estar apagado, y el jugador merece
+            // saber cuál: ya lo llevas, no te llega, o estás lejos. Lejos va
+            // primero porque es el único que se arregla andando.
+            disabled: !shopInReach || owned || wait > 0 || purse < item.cost,
+            reason: !shopInReach
+              ? 'Acércate a la tienda para comprar'
+              : owned
+                ? 'Ya lo llevas'
+                : `Te faltan ${Math.ceil(item.cost - purse)} de ${item.currency === 'influence' ? 'influencia' : 'oro'}`,
             highlight: owned,
           });
         }
@@ -1038,7 +1361,7 @@ async function main(): Promise<void> {
    */
   const startMatch = async (arg: string | MatchSetup, session: NetSession | null = null): Promise<void> => {
     if (gameplay) return;
-    const setup = typeof arg === 'string' ? soloSetup(HEROES[arg] ? arg : 'bulwark', seed) : arg;
+    const setup = typeof arg === 'string' ? soloSetup(HEROES[arg] ? arg : 'bulwark', rollSeed()) : arg;
     engine.setStepLimit(0);
     engine.resetSimulation(setup.seed);
     match.mode = setup.mode;
@@ -1057,6 +1380,7 @@ async function main(): Promise<void> {
     title.hide();
     hudModule.show();
     pauseButton.classList.remove('is-hidden');
+    settingsButton.classList.remove('is-hidden');
     surrenderButton.classList.remove('is-hidden');
 
     const h = gameplay.match.playerHero;
@@ -1193,14 +1517,32 @@ async function main(): Promise<void> {
   /** Which shop's stock the command card is showing, or null for hero orders. */
   let openShopKind: 'hero' | 'sabotage' | null = null;
 
-  // The shop opens only when the player clicks the building, and closes on its
-  // own when the hero walks out of range. Opening on proximity alone popped the
-  // panel open the instant the match started, because the hero spawns on the
-  // base terrace next to T1.
+  /**
+   * Whether the hero is close enough to actually BUY from the open shop.
+   *
+   * Mirar y comprar son dos cosas distintas. El mostrador se abre desde donde
+   * sea --- el jugador quiere ver qué hay y lo que cuesta antes de cruzar el
+   * mapa --- pero el dinero sólo cambia de manos al lado del edificio. Esto
+   * es lo que pidió el dueño el 12 de diciembre de 2026 y lo que el módulo
+   * de economía ya imponía por su cuenta: `economy.buy` rechaza una compra
+   * lejana con "Acércate a la tienda", así que enseñar la carta de lejos no
+   * puede colar una compra.
+   */
+  let shopInReach = false;
+
+  // The shop opens only when the player asks for it, and stays open until the
+  // player closes it. Opening on proximity alone popped the panel open the
+  // instant the match started, because the hero spawns on the base terrace
+  // next to T1.
   //
   // "Open" now means the command card switches to the shop's stock rather than
   // a list panel appearing: a scrolling list of rows is a menu, and this is an
   // RTS — stock belongs in the same grid the hero's orders use.
+  //
+  // Walking away USED to close it. Ya no: alejarse apaga los botones y lo dice
+  // en el título, pero deja la lista a la vista. Cerrar la carta al dar un
+  // paso convertía el escaparate en algo que sólo se podía leer pegado al
+  // mostrador, y los precios son justo lo que hay que saber ANTES de ir.
   //
   // Which shop was asked for is remembered, rather than re-derived from where
   // the hero stands: sabotage is usable from anywhere now, and deriving it
@@ -1213,21 +1555,21 @@ async function main(): Promise<void> {
     init: () => {},
     update: () => {
       if (!gameplay) return;
-      // Walking away from a physical shop still closes it. Sabotage answers
-      // true from anywhere, so that card stays until the player closes it.
-      if (shopRequested && !gameplay.economy.canUse(gameplay.match.playerHero, shopRequested)) {
-        shopRequested = null;
-      }
+      const hero = gameplay.match.playerHero;
+      // Un héroe muerto no mira escaparates: la carta vuelve a sus órdenes.
+      if (shopRequested && (!hero || !hero.alive)) shopRequested = null;
+      shopInReach = shopRequested !== null && gameplay.economy.canUse(hero, shopRequested);
       openShopKind = shopRequested;
     },
   });
   requestShopOpen = (kind) => {
     shopRequested = kind;
   };
-  /** Shared by the card's close button and by walking out of range. */
+  /** Shared by the card's close button, by Escape and by the digit keys. */
   const closeShop = (): void => {
     shopRequested = null;
     openShopKind = null;
+    shopInReach = false;
   };
 
   const levelPanel = new LevelPanel({
@@ -1252,11 +1594,58 @@ async function main(): Promise<void> {
   });
   uiRoot.appendChild(levelPanel.root);
 
+  /**
+   * The draft screen.
+   *
+   * Nothing is paused for it. The simulation holds itself while an offer is
+   * open (see `DraftModule` and `holdWorld`), which is what lets the pick
+   * travel as an ordinary command: an engine that is not ticking cannot run
+   * the command that would let it tick again.
+   */
+  const draftPanel = new DraftPanel({
+    pick: (cardId) => sendCommand({ kind: 'draftPick', cardId }),
+    dealt: () => audio.play('ui.cards'),
+  });
+  uiRoot.appendChild(draftPanel.root);
+
   engine.add({
     id: 'levelSync',
     order: 866,
     init: () => {},
-    update: () => levelPanel.refresh(),
+    update: () => {
+      levelPanel.refresh();
+      draftShelf.refresh();
+
+      const hero = gameplay?.match.playerHero;
+      const offer = hero ? gameplay!.draft.offerFor(hero.id) : null;
+      if (!offer || !hero) {
+        draftPanel.show(null, { heading: '', note: '', cards: [] });
+        return;
+      }
+      draftPanel.countdown(
+        offer.until === undefined ? null : Math.max(0, Math.ceil((offer.until - engine.ctx.clock.tick) * SIM_STEP)),
+      );
+      // The key is what makes this cheap: an unchanged offer redraws nothing,
+      // so the cards' entrance animation is not restarted sixty times a second.
+      draftPanel.show(`${hero.id}:${offer.index}`, {
+        heading: offer.relicsOnly ? 'Reliquia' : 'Elige',
+        // The match's own counter still reads the wave just survived; the one
+        // about to arrive is the next, and that is what the player is choosing
+        // for.
+        note: offer.relicsOnly
+          ? `Antes de la oleada ${engine.ctx.match.wave + 1} · solo reliquias`
+          : `Antes de la oleada ${engine.ctx.match.wave + 1}`,
+        cards: offer.cards.flatMap((id) => {
+          const card = draftCard(id);
+          if (!card) return [];
+          return [{
+            card,
+            rank: gameplay!.draft.rankOf(hero.id, id) + 1,
+            evolution: gameplay!.draft.completesEvolution(hero.id, id),
+          }];
+        }),
+      });
+    },
   });
 
   // The server validates hero picks against the protocol's list. A hero added
@@ -1272,11 +1661,58 @@ async function main(): Promise<void> {
   heroSelect.root.classList.add('is-hidden');
   uiRoot.appendChild(heroSelect.root);
 
+  // The planner. Built once and kept: a plan the player was halfway through is
+  // still there when they open it again, which is most of what makes it worth
+  // opening at all.
+  const simulator = new DraftSimulator({
+    heroes: buildSimHeroes(heroCards),
+    cards: buildSimCards(),
+    evolutions: EVOLUTIONS.map((e) => ({
+      id: e.id,
+      name: e.name,
+      description: e.description,
+      relic: e.relic,
+      card: e.card,
+      cardRank: e.cardRank,
+    })),
+    reactions: REACTION_TABLE.map((r) => ({
+      a: r.a as SimElement,
+      b: r.b as SimElement,
+      name: r.name,
+      text: r.text,
+    })),
+    rules: {
+      relicSlots: RELIC_SLOTS,
+      relicDraftEvery: RELIC_DRAFT_EVERY_WAVES,
+      offerSize: OFFER_SIZE,
+      totalWaves: WAVES_TOTAL,
+      // Wave 1 deals nothing: nothing has been survived before it.
+      firstWave: 2,
+      // The tree's rule, by reference. See SimRules: the planner must not own
+      // a second copy of it.
+      requirementMet: (requires, ranks) =>
+        requirementMet(requires as DraftRequirement | undefined, ranks, (id) => draftCard(id)?.maxRank ?? 0),
+      requirementText: (requires) => requirementText(requires as DraftRequirement | undefined),
+      // Y las aristas, por el mismo camino: el dibujo del árbol sale de la
+      // misma tabla que el juego usa para decidir qué reparte.
+      requirementCards: (requires) => requirementCards(requires as DraftRequirement | undefined),
+    },
+  });
+  uiRoot.appendChild(simulator.root);
+  heroSelect.onSimulator = (heroId) => simulator.open(heroId);
+
   // Every control in here drives something below; see options.ts.
-  const options = new OptionsPanel((s) => {
-    engine.ctx.services.get(RenderKey).setQuality(s.quality);
+  const render = engine.ctx.services.get(RenderKey);
+  const options = new OptionsPanel(render, (s, changed) => {
+    // Only when it is the quality that changed. Every control lands here, and
+    // dragging a volume slider was rebuilding the shadow map on each step.
+    if (!changed || changed === 'quality' || changed === 'autoQuality') {
+      render.setQuality(s.quality, s.autoQuality);
+    }
     rtsCamera.edgeScrollEnabled = s.edgeScroll;
     rtsCamera.panSpeed = s.panSpeed;
+    effectTuning.user = s.effects === 'reduced' ? REDUCED_DENSITY : 1;
+    shakeEnabled = s.cameraShake;
     hudModule.applySettings({ minimap: s.minimap, damageNumbers: s.damageNumbers });
     audio.setLevels({
       master: s.masterVolume,
@@ -1287,6 +1723,13 @@ async function main(): Promise<void> {
   });
   uiRoot.appendChild(options.root);
   options.apply();
+
+  // Same toggle Escape performs, so the button and the key cannot disagree
+  // about what state the panel is in.
+  settingsButton.addEventListener('click', () => {
+    if (options.isOpen) options.close();
+    else options.open();
+  });
 
   const lobby = new Lobby(heroCards, {
     onStart: (setup, session) => {
@@ -1306,7 +1749,7 @@ async function main(): Promise<void> {
     // The title has to step aside, not just sit behind: both screens are full
     // -bleed overlays and the menu would otherwise render over the hero cards.
     title.setHidden(true);
-    void heroSelect.open().then((chosen) => startMatch(duo ? duoSetup(chosen, seed) : chosen));
+    void heroSelect.open().then((chosen) => startMatch(duo ? duoSetup(chosen, rollSeed()) : chosen));
   });
   title.on('options', () => {
     title.setHidden(true);
@@ -1360,7 +1803,11 @@ async function main(): Promise<void> {
     engine.ctx.services.get(UiKey).notify('Modo editor — la partida no se inicia', 'info');
   }
 
-  // Exposed for automated visual QA and the review loop.
+  // Exposed for automated visual QA and the review loop. En lo publicado no
+  // sale: con esto cualquiera le cambia el oro a su partida desde la consola, y
+  // en línea eso no le da ventaja (cada ordenador hace sus cuentas), pero sí
+  // descuadra la partida de los dos.
+  if (!import.meta.env.DEV && !isQa) return;
   (window as unknown as { __GAME__: unknown }).__GAME__ = {
     engine,
     camera: rtsCamera,
@@ -1391,6 +1838,26 @@ async function main(): Promise<void> {
     get net() {
       return net;
     },
+    /**
+     * El estado interno de un cuerpo: su rango, su carril, si está atascado.
+     *
+     * Expuesto para las pruebas y por el mismo motivo que `issueOrder`: el
+     * rango de élite y el de General no están en `UnitState`, viven en el
+     * registro del módulo de unidades, y sin esto una prueba sólo puede
+     * adivinarlo por el tamaño --- que depende del monstruo de base, así que
+     * adivina mal. Lo usa `tools/generales-check.mjs`.
+     */
+    unitRuntime: (id: number) => runtimeOf(id),
+    /**
+     * Pide abrir un mostrador, por el mismo camino que el clic en el edificio.
+     *
+     * Expuesto para `tools/tiendas-check.mjs`: sin esto una prueba tendría que
+     * acertarle con el ratón a un edificio que está al otro lado del mapa, y
+     * lo que se quiere medir es la carta, no la puntería.
+     */
+    openShop: (kind: ShopKind) => requestShopOpen(kind),
+    /** Si se puede estar de pie en un punto. Para las pruebas de nacimiento. */
+    isWalkable: (x: number, z: number) => engine.ctx.services.get(TerrainKey).isWalkable(x, z),
     audio,
     get gameplay() {
       return gameplay;
@@ -1411,6 +1878,52 @@ function aimLabel(a: AbilityDef): string | undefined {
   if (a.targeting === 'point') return `Área de ${m(a.radius)} · alcance ${m(a.range)}`;
   if (a.targeting === 'unit') return `Sobre un enemigo · alcance ${m(a.range)}`;
   return undefined;
+}
+
+/**
+ * The draft catalogue, flattened for the planner.
+ *
+ * Read off `DRAFT_CARDS` rather than retyped, including every rank's text:
+ * `describe(r)` is the string the real draft screen prints, so the planner and
+ * the game cannot disagree about what a card does. The element tag is derived
+ * from `ELEMENT_CARD`, which is the same map the engine applies charges with.
+ */
+function buildSimCards(): SimCard[] {
+  const elementOf = new Map<string, SimElement>();
+  for (const [element, cardId] of Object.entries(ELEMENT_CARD)) {
+    elementOf.set(cardId, element as SimElement);
+  }
+  return DRAFT_CARDS.map((card) => ({
+    id: card.id,
+    name: card.name,
+    family: card.family,
+    icon: card.icon,
+    maxRank: card.maxRank,
+    rankText: Array.from({ length: card.maxRank }, (_, i) => unirCifras(card.describe(i + 1))),
+    // The branch tag, so the planner can colour a node by its element. Taken
+    // from the card itself for the twenty branch nodes and from ELEMENT_CARD
+    // for the four gates, which is the map the engine charges with.
+    element: card.element ?? elementOf.get(card.id),
+    // The tree, handed over as data. The planner enforces it in `lockReason`;
+    // a planner that offered a node the game would not offer teaches a build
+    // that cannot be drafted.
+    requires: card.requires,
+  }));
+}
+
+/** The four heroes with their kit, for the planner's right-hand column. */
+function buildSimHeroes(cards: HeroCard[]): SimHero[] {
+  return cards.map((card) => ({
+    id: card.id,
+    name: card.name,
+    title: card.title,
+    abilities: card.abilities.map((a) => ({
+      key: a.key,
+      name: a.name,
+      description: a.description,
+      icon: a.icon,
+    })),
+  }));
 }
 
 function buildHeroCards(): HeroCard[] {
@@ -2207,8 +2720,21 @@ function setupInput(
   cancelAim: () => void,
   /** Opens the sabotage shop, which needs no building to stand at. */
   openSabotage: () => void,
+  /**
+   * Cierra el mostrador si estaba abierto; devuelve si había algo que cerrar.
+   *
+   * Hace falta porque la carta de la tienda ya no se cierra al alejarse: el
+   * jugador puede mirar el escaparate desde el otro lado del mapa, y entonces
+   * necesita una tecla para volver a sus órdenes. Escape es la que todo el
+   * mundo prueba primero.
+   */
+  closeShopIfOpen: () => boolean,
   /** Roots the conjured pack where it stands. Does nothing with none picked. */
   holdSummons: () => void,
+  /** Ctrl+digit: binds that slot to whatever has the player's orders. */
+  bindGroup: (slot: number) => void,
+  /** Digit: brings that slot's HUD back, or its view on a second press. */
+  recallGroup: (slot: number) => void,
 ): void {
   const keys = new Set<string>();
   /**
@@ -2242,6 +2768,18 @@ function setupInput(
       e.preventDefault();
       return;
     }
+    // Control groups. Ctrl+digit binds, digit recalls. Checked before the
+    // letter keys because a digit is never one of them, and before `repeat`
+    // would matter: a held digit recalls once and then does nothing new.
+    if (code.startsWith('Digit')) {
+      const slot = Number(code.slice(5));
+      if (slot >= 1 && slot <= 9) {
+        if (e.ctrlKey || e.metaKey) bindGroup(slot);
+        else recallGroup(slot);
+        e.preventDefault();
+        return;
+      }
+    }
     // Hold position, for a conjured pack. H is the RTS convention and it is
     // free here; with nothing picked out it simply does nothing.
     if (code === 'KeyH') {
@@ -2263,7 +2801,8 @@ function setupInput(
       e.preventDefault();
       return;
     }
-    // Escape cancels an armed spell or attack-move before it opens the options.
+    // Escape, en orden: primero el apuntado, luego el ataque en movimiento,
+    // luego el mostrador, y sólo si no había nada de eso, las opciones.
     if (code === 'Escape' && aimArmed()) {
       cancelAim();
       e.preventDefault();
@@ -2271,6 +2810,10 @@ function setupInput(
     }
     if (code === 'Escape' && attackMoveArmed()) {
       toggleAttackMove(false);
+      e.preventDefault();
+      return;
+    }
+    if (code === 'Escape' && closeShopIfOpen()) {
       e.preventDefault();
       return;
     }
@@ -2322,9 +2865,38 @@ function setupInput(
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) pointerTracked = false;
   });
+  /**
+   * Is the pointer over something the player is trying to scroll?
+   *
+   * The wheel zooms the camera, and it used to do so everywhere on the page,
+   * cancelling the event as it went. That silently killed the scroll of every
+   * panel in the game -- the Simulator's three columns, the shop, any list
+   * long enough to need it. A panel that cannot scroll is a panel whose bottom
+   * half does not exist.
+   *
+   * The test is "can this actually scroll", not "is this UI": a HUD plate the
+   * player happens to be hovering has nothing to scroll, so the wheel should
+   * still zoom through it. Only a real scrollport takes the wheel, and it
+   * takes it whether or not it is already at its end -- running off the bottom
+   * of a list and having the camera lurch instead is worse than nothing
+   * happening.
+   */
+  const scrollportUnder = (target: EventTarget | null): boolean => {
+    let node = target instanceof Element ? target : null;
+    while (node && node !== document.body) {
+      if (node.scrollHeight > node.clientHeight) {
+        const how = getComputedStyle(node).overflowY;
+        if (how === 'auto' || how === 'scroll') return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  };
+
   window.addEventListener(
     'wheel',
     (e) => {
+      if (scrollportUnder(e.target)) return;
       cam.zoomBy(Math.sign(e.deltaY));
       e.preventDefault();
     },

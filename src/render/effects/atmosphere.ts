@@ -12,12 +12,18 @@
  *  3. **Highlight preservation.** Emissives punch through haze instead of being
  *     dissolved by it, so VFX at range stay legible.
  *
+ * What it cannot do is know which air is in the sun and which is in a shadow.
+ * That part is marched separately by `render/mist.ts` and only laid over the
+ * picture here, under this haze.
+ *
  * Runs in scene-linear HDR immediately after AO and before tone mapping, which is
  * where scattering physically belongs.
  */
 
 import * as THREE from 'three';
 import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
+import { fx } from '../fx';
+import type { MistPass } from '../mist';
 
 const FRAGMENT = /* glsl */ `
 uniform mat4 uInvProjection;
@@ -28,6 +34,27 @@ uniform vec3 uHazeAway;
 uniform vec3 uHazeSun;
 uniform vec4 uFogParams;   // x density, y 1/heightFalloff, z baseY, w startDistance
 uniform vec4 uSkyParams;   // x horizon width, y horizon strength, z sun anisotropy, w highlight punch
+
+uniform highp sampler2D uMist; // sun, sky, clear, distance
+uniform vec2 uMistSize;        // 0 when the tier has none
+uniform vec3 uMistSun;
+uniform vec3 uMistSky;
+
+// The mist is smaller than the picture. Of the four texels around this pixel,
+// the ones that ended at another distance belong to something else.
+vec3 mistAt(vec2 uv, float dist) {
+  vec2 p = uv * uMistSize - 0.5;
+  vec2 f = fract(p);
+  vec2 texel = 1.0 / uMistSize;
+  vec2 at = (floor(p) + 0.5) * texel;
+  vec4 a = textureLod(uMist, at, 0.0);
+  vec4 b = textureLod(uMist, at + vec2(texel.x, 0.0), 0.0);
+  vec4 c = textureLod(uMist, at + vec2(0.0, texel.y), 0.0);
+  vec4 d = textureLod(uMist, at + texel, 0.0);
+  vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+  w *= exp(-abs(vec4(a.w, b.w, c.w, d.w) - dist) * 0.9) + 1e-4;
+  return (a.xyz * w.x + b.xyz * w.y + c.xyz * w.z + d.xyz * w.w) / dot(w, vec4(1.0));
+}
 
 float heightIntegral(float y0, float y1, float k, float segment) {
   // Analytic integral of exp(-k*y) along a straight segment. Falls back to the
@@ -74,7 +101,13 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   float over = clamp(max(max(inputColor.r, inputColor.g), inputColor.b) - 1.0, 0.0, 1.0);
   fog *= 1.0 - over * uSkyParams.w;
 
-  outputColor = vec4(mix(inputColor.rgb, haze, clamp(fog, 0.0, 1.0)), inputColor.a);
+  vec3 seen = inputColor.rgb;
+  if (uMistSize.x > 0.0) {
+    vec3 m = mistAt(uv, dist);
+    seen = seen * mix(m.z, 1.0, over * uSkyParams.w) + uMistSun * m.x + uMistSky * m.y;
+  }
+
+  outputColor = vec4(mix(seen, haze, clamp(fog, 0.0, 1.0)), inputColor.a);
 }
 `;
 
@@ -104,6 +137,8 @@ export interface AtmosphereSettings {
 export class AtmosphereEffect extends Effect {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly camPos = new THREE.Vector3();
+  /** Null on the tiers that do not march it. */
+  mist: MistPass | null = null;
 
   constructor(camera: THREE.PerspectiveCamera, settings: AtmosphereSettings) {
     super('AtmosphereEffect', FRAGMENT, {
@@ -118,6 +153,10 @@ export class AtmosphereEffect extends Effect {
         ['uHazeSun', new THREE.Uniform(new THREE.Color())],
         ['uFogParams', new THREE.Uniform(new THREE.Vector4())],
         ['uSkyParams', new THREE.Uniform(new THREE.Vector4())],
+        ['uMist', new THREE.Uniform(null)],
+        ['uMistSize', new THREE.Uniform(new THREE.Vector2())],
+        ['uMistSun', new THREE.Uniform(new THREE.Color())],
+        ['uMistSky', new THREE.Uniform(new THREE.Color())],
       ]),
     });
     this.camera = camera;
@@ -153,5 +192,16 @@ export class AtmosphereEffect extends Effect {
     (this.uniforms.get('uCamWorld')!.value as THREE.Matrix4).copy(cam.matrixWorld);
     cam.getWorldPosition(this.camPos);
     (this.uniforms.get('uCamPos')!.value as THREE.Vector3).copy(this.camPos);
+
+    const size = this.uniforms.get('uMistSize')!.value as THREE.Vector2;
+    if (!this.mist?.ready) {
+      size.set(0, 0);
+      return;
+    }
+    size.copy(this.mist.size);
+    this.uniforms.get('uMist')!.value = this.mist.texture;
+    // One over four pi: light scattered evenly every way.
+    (this.uniforms.get('uMistSun')!.value as THREE.Color).copy(fx.sunColor.value).multiplyScalar(0.08);
+    (this.uniforms.get('uMistSky')!.value as THREE.Color).copy(fx.skyColor.value).multiplyScalar(0.3);
   }
 }

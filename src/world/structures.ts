@@ -21,7 +21,12 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GameContext, GameModule } from '@/core/contracts';
 import { TerrainKey, type TerrainService } from '@/core/services';
 import { materials } from '@/art/materials';
+import { PACK_EXPOSURE_PROP } from '@/art/kaykit';
 import { LANDMARKS, type Landmark, type LandmarkKind } from './layout';
+import { addFountainWater } from './water';
+import { lightCrystal } from './crystal';
+import { roughen } from '@/art/relief';
+import { fx } from '@/render/fx';
 
 /** Team 0 occupies the -X half; landmarks are authored in mirrored space. */
 const SIGNS = [-1, 1] as const;
@@ -58,6 +63,16 @@ interface StructureModel {
    * are correctly exposed, and this is the one asset that is over-bright.
    */
   albedoScale?: number;
+  /**
+   * Multiplies the imported albedo by a colour, not just a number.
+   *
+   * What tells two instances of the SAME model apart. Both shops are the
+   * Halloween crypt, and a player has to know at a glance which one they are
+   * walking towards; the labels above them say so, but a label is not a
+   * silhouette. The two tints match the colours the HUD already uses for each
+   * shop, so the building and its label agree.
+   */
+  tint?: number;
   /** Overrides the reflection strength. Lower calms a glossy imported material. */
   envMapIntensity?: number;
   /** Floor for the imported roughness; a too-shiny import reads as wet plastic. */
@@ -75,15 +90,43 @@ interface StructureModel {
 }
 
 const STRUCTURE_MODELS: Partial<Record<LandmarkKind, StructureModel>> = {
-  core: { url: '/models/core.glb', height: 11, modelHeight: 1.001, minY: -0.501 },
-  shopProgression: { url: '/models/shop-hero.glb', height: 7, modelHeight: 0.91, minY: -0.455 },
-  shopSabotage: { url: '/models/shop-sabotage.glb', height: 7, modelHeight: 0.812, minY: -0.406 },
+  // Los tres `-ligero` los escribe `tools/aligerar-modelo.mjs` a partir del
+  // original, que sigue al lado: 283.000 triángulos por portal, cuatro
+  // portales, y a la distancia de juego no se distinguen de 36.000.
+  //
+  // `albedoScale`: la peana es mármol casi blanco y al sol se quemaba entera,
+  // sin una sola sombra en ella.
+  core: { url: '/models/core-ligero.glb', height: 11, modelHeight: 1.001, minY: -0.501, albedoScale: 0.62 },
+  // Both shops are KayKit's crypt, baked by `tools/kaykit-to-structure.mjs`,
+  // which normalises a model to one unit tall sitting on y=0 and centred on X
+  // and Z — hence `modelHeight: 1, minY: 0` rather than four measured decimals
+  // that go stale the moment the asset is re-baked.
+  //
+  // 7 m, the height the shops it replaces stood at, and at the model's own
+  // 1:1 ratio that is 7 m across: inside the 12 m pad the shop landmark
+  // carves, and matching the 3.6 m solid radius a unit may not walk into.
+  shopProgression: {
+    url: '/models/shop-crypt.glb',
+    height: 7,
+    modelHeight: 1,
+    minY: 0,
+    // Warm sandstone, which is the colour of its label.
+    tint: 0xe8cda4,
+  },
+  shopSabotage: {
+    url: '/models/shop-crypt.glb',
+    height: 7,
+    modelHeight: 1,
+    minY: 0,
+    // Cold violet-grey, which is the colour of its label.
+    tint: 0xc3bfe0,
+  },
   // 4.5 m tall and, at the model's own 1.94:1 ratio, 8.7 m across — inside the
   // 11 m pad the fountain landmark carves, and deliberately shorter than the
   // shops (7 m) and the Core (11 m) so the basin stays something you walk to
   // rather than something you look at.
   fountain: {
-    url: '/models/fountain.glb',
+    url: '/models/fountain-ligero.glb',
     height: 4.5,
     modelHeight: 0.5061,
     minY: -0.2528,
@@ -103,7 +146,7 @@ const STRUCTURE_MODELS: Partial<Record<LandmarkKind, StructureModel>> = {
   // translucent things as solid bars (which is exactly what the first fountain
   // did to its water jets).
   spawnPortal: {
-    url: '/models/portal.glb',
+    url: '/models/portal-ligero.glb',
     height: 12,
     modelHeight: 0.7722,
     minY: -0.3879,
@@ -112,7 +155,7 @@ const STRUCTURE_MODELS: Partial<Record<LandmarkKind, StructureModel>> = {
     overlay: 'portalVeil',
   },
   spawnPortalB: {
-    url: '/models/portal.glb',
+    url: '/models/portal-ligero.glb',
     height: 12,
     modelHeight: 0.7722,
     minY: -0.3879,
@@ -152,7 +195,7 @@ function mergeAll(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   // parts pushed last simply vanished — the portal lost its lintel and keystone
   // this way, and every other merged structure was losing its final pieces too.
   const expanded = parts.map((part) => {
-    const src = part.toNonIndexed();
+    const src = part.index ? part.toNonIndexed() : part;
     if (src !== part) part.dispose();
     return src;
   });
@@ -457,6 +500,15 @@ export class StructuresModule implements GameModule {
               if (spec.albedoScale !== undefined) {
                 material.color.multiplyScalar(spec.albedoScale);
               }
+              // Applied with `PACK_EXPOSURE_PROP` folded in, because a tinted
+              // model here is always a pack model and the pack's atlases are
+              // painted for a far gentler light than this scene's. See
+              // `art/kaykit.ts` for the arithmetic.
+              if (spec.tint !== undefined) {
+                material.color.multiply(
+                  new THREE.Color(spec.tint).multiplyScalar(PACK_EXPOSURE_PROP),
+                );
+              }
               if (spec.envMapIntensity !== undefined) {
                 material.envMapIntensity = spec.envMapIntensity;
               }
@@ -494,6 +546,13 @@ export class StructuresModule implements GameModule {
           }
 
           this.place(holder, mark, sign);
+          if (mark.kind === 'fountain') addFountainWater(holder);
+          if (mark.kind === 'core') lightCrystal(holder);
+          if (mark.kind === 'shopProgression' || mark.kind === 'shopSabotage') {
+            holder.traverse((node) => {
+              if (node instanceof THREE.Mesh) roughen(node.material as THREE.MeshStandardMaterial, fx.relief, 3.2, 1.3);
+            });
+          }
           // Team 0 plays the -X half, so that is the Core the detonation is for.
           if (mark.kind === 'core' && sign === -1) this.coreObject = holder;
           continue;

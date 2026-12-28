@@ -1,0 +1,1131 @@
+/**
+ * Simulador de habilidades. Owner: UI agent.
+ *
+ * Three columns on one dark plate: the wave strip on the left, the catalogue
+ * in the middle, the build on the right. The palette is ui.css's and nothing
+ * here introduces a hue outside it — except the four element accents, which
+ * are the one place this project needs colour to carry meaning rather than
+ * mood. They are used only as thin marks: a left border, a dot, a tag. Never
+ * as a fill, because four saturated fills in one panel would fight the gold.
+ */
+
+.sim-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px clamp(14px, 3vw, 42px) 22px;
+  background:
+    radial-gradient(130% 90% at 50% 0%, rgba(40, 33, 20, 0.5), transparent 70%),
+    linear-gradient(180deg, #0b0a08 0%, #100e0b 100%);
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+.sim-screen.is-hidden {
+  display: none;
+}
+
+/* ── Head ─────────────────────────────────────────────────────────────────── */
+
+.sim-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--ui-edge);
+  padding-bottom: 12px;
+}
+
+.sim-titles h2 {
+  margin: 0;
+  font-family: var(--ui-display);
+  font-size: clamp(20px, 2.4vw, 30px);
+  letter-spacing: 0.06em;
+  color: var(--ui-gold-bright);
+  text-transform: uppercase;
+}
+
+.sim-titles p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ui-text-dim);
+  max-width: 68ch;
+}
+
+.sim-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sim-heroes {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--ui-edge);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.sim-hero-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ui-text-dim);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 5px 10px;
+  border-radius: 3px;
+  transition: color 160ms ease-out, background-color 160ms ease-out;
+}
+
+.sim-hero-btn:hover {
+  color: var(--ui-text);
+  background: rgba(200, 162, 83, 0.1);
+}
+
+.sim-hero-btn.is-selected {
+  color: #120f09;
+  background: var(--ui-gold);
+  border-color: var(--ui-gold-bright);
+}
+
+.sim-hero-btn:active {
+  transform: scale(0.97);
+}
+
+/* ── Body: three columns ──────────────────────────────────────────────────── */
+
+.sim-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  /* El árbol es ancho por naturaleza: cinco ramas una al lado de otra. La
+     columna del medio se lleva el doble que la del plan, que es una lista. */
+  grid-template-columns: 132px minmax(0, 2.1fr) minmax(0, 0.95fr);
+  gap: 14px;
+}
+
+.sim-col {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+  background: linear-gradient(180deg, var(--ui-panel-2) 0%, var(--ui-panel) 100%);
+  border: 1px solid var(--ui-edge);
+  border-radius: 4px;
+}
+
+.sim-col h3 {
+  margin: 0 0 10px;
+  font-family: var(--ui-display);
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ui-gold-text);
+}
+
+.sim-col h4 {
+  margin: 16px 0 8px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ui-text-dim);
+  border-bottom: 1px solid rgba(109, 86, 38, 0.45);
+  padding-bottom: 4px;
+}
+
+.sim-col h4:first-of-type {
+  margin-top: 6px;
+}
+
+/* ── Left: the wave strip ─────────────────────────────────────────────────── */
+
+.sim-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sim-slot {
+  appearance: none;
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  font: inherit;
+  text-align: left;
+  color: var(--ui-text-dim);
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid transparent;
+  border-left: 2px solid var(--ui-edge);
+  border-radius: 3px;
+  transition: background-color 160ms ease-out, color 160ms ease-out;
+}
+
+.sim-slot-wave {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.sim-slot-face {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.45;
+}
+
+.sim-slot-face em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--ui-gold-text);
+}
+
+.sim-slot.is-relic {
+  border-left-color: var(--ui-gold-dim);
+}
+
+.sim-slot.is-filled {
+  color: var(--ui-text);
+  background: rgba(200, 162, 83, 0.07);
+}
+
+.sim-slot.is-filled .sim-slot-face {
+  opacity: 1;
+}
+
+.sim-slot.is-open {
+  border-color: var(--ui-gold-dim);
+}
+
+.sim-slot.is-active {
+  color: #120f09;
+  background: var(--ui-gold);
+  border-left-color: var(--ui-gold-bright);
+}
+
+.sim-slot.is-active .sim-slot-face em,
+.sim-slot.is-active .sim-slot-wave {
+  color: #120f09;
+  opacity: 1;
+}
+
+.sim-slot.is-locked {
+  opacity: 0.3;
+}
+
+.sim-slot:not(.is-locked):hover {
+  background: rgba(200, 162, 83, 0.16);
+  color: var(--ui-text);
+}
+
+.sim-slot:active {
+  transform: scale(0.98);
+}
+
+/* ── Centre: the catalogue ────────────────────────────────────────────────── */
+
+.sim-catalogue-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--ui-edge);
+  padding-bottom: 8px;
+}
+
+.sim-catalogue-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.sim-catalogue-head p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ui-text-dim);
+}
+
+.sim-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
+  gap: 8px;
+}
+
+.sim-card {
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px 10px;
+  text-align: left;
+  font: inherit;
+  color: var(--ui-text);
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--ui-edge);
+  border-radius: 3px;
+  transition:
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 160ms ease-out,
+    background-color 160ms ease-out;
+}
+
+.sim-card:not(.is-blocked):hover {
+  border-color: var(--ui-gold);
+  background: rgba(200, 162, 83, 0.1);
+  transform: translateY(-1px);
+}
+
+.sim-card:not(.is-blocked):active {
+  transform: scale(0.98);
+}
+
+.sim-card.is-held {
+  border-color: var(--ui-gold-dim);
+}
+
+.sim-card.is-blocked {
+  opacity: 0.38;
+}
+
+.sim-card-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sim-card-top strong {
+  flex: 1;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+
+.sim-glyph {
+  display: inline-flex;
+  color: var(--ui-gold-text);
+}
+
+.sim-card p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ui-text-dim);
+}
+
+.sim-pips {
+  display: flex;
+  gap: 2px;
+}
+
+.sim-pips i {
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--ui-gold-dim);
+  border-radius: 50%;
+}
+
+.sim-pips i.is-on {
+  background: var(--ui-gold);
+  border-color: var(--ui-gold-bright);
+}
+
+.sim-pips i.is-next {
+  border-color: var(--ui-gold-bright);
+  box-shadow: 0 0 0 1px rgba(245, 221, 162, 0.25);
+}
+
+.sim-tag {
+  align-self: flex-start;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--ui-gold-dim);
+  color: var(--ui-gold-text);
+}
+
+.sim-tag-evo {
+  border-color: var(--ui-gold-bright);
+  color: #120f09;
+  background: var(--ui-gold);
+}
+
+.sim-tag-blocked {
+  border-color: var(--ui-edge);
+  color: var(--ui-text-dim);
+}
+
+/* ── The four elements, as marks and never as fills ───────────────────────── */
+
+.sim-card.is-fuego,
+.sim-held-row.is-fuego,
+.sim-slot.is-fuego {
+  border-left: 2px solid #d8742f;
+}
+
+.sim-card.is-hielo,
+.sim-held-row.is-hielo,
+.sim-slot.is-hielo {
+  border-left: 2px solid #6fb6d8;
+}
+
+.sim-card.is-rayo,
+.sim-held-row.is-rayo,
+.sim-slot.is-rayo {
+  border-left: 2px solid #d8c04a;
+}
+
+.sim-card.is-veneno,
+.sim-held-row.is-veneno,
+.sim-slot.is-veneno {
+  border-left: 2px solid #7fae55;
+}
+
+.sim-card.is-fuego .sim-tag-element {
+  border-color: #d8742f;
+  color: #e89a5e;
+}
+
+.sim-card.is-hielo .sim-tag-element {
+  border-color: #6fb6d8;
+  color: #9ad3ea;
+}
+
+.sim-card.is-rayo .sim-tag-element {
+  border-color: #d8c04a;
+  color: #ead97e;
+}
+
+.sim-card.is-veneno .sim-tag-element {
+  border-color: #7fae55;
+  color: #a6cd81;
+}
+
+/* ── Right: the build ─────────────────────────────────────────────────────── */
+
+.sim-build h3 {
+  margin: 18px 0 8px;
+}
+
+.sim-build h3:first-child {
+  margin-top: 0;
+}
+
+.sim-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ui-text-dim);
+}
+
+.sim-kit {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sim-kit-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.28);
+  border-left: 2px solid var(--ui-gold-dim);
+  border-radius: 2px;
+}
+
+.sim-kit-row b {
+  display: block;
+  font-size: 12px;
+  color: var(--ui-text);
+  letter-spacing: 0.04em;
+}
+
+.sim-kit-row span {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ui-text-dim);
+}
+
+.sim-held {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sim-held-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas: 'glyph name rank' '. text text';
+  gap: 2px 7px;
+  align-items: center;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.28);
+  border-left: 2px solid var(--ui-gold-dim);
+  border-radius: 2px;
+}
+
+.sim-held-row .sim-glyph {
+  grid-area: glyph;
+}
+
+.sim-held-row b {
+  grid-area: name;
+  font-size: 12px;
+}
+
+.sim-held-row em {
+  grid-area: rank;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--ui-gold-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sim-held-row span {
+  grid-area: text;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ui-text-dim);
+}
+
+/* ── The evolution tree ───────────────────────────────────────────────────── */
+
+.sim-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sim-evo {
+  padding: 7px 9px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--ui-edge);
+  border-radius: 3px;
+  opacity: 0.75;
+}
+
+.sim-evo.is-done {
+  opacity: 1;
+  border-color: var(--ui-gold);
+  background: rgba(200, 162, 83, 0.09);
+}
+
+.sim-evo-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sim-evo-head b {
+  font-family: var(--ui-display);
+  font-size: 13px;
+  letter-spacing: 0.05em;
+  color: var(--ui-gold-text);
+}
+
+.sim-evo.is-done .sim-evo-head b {
+  color: var(--ui-gold-bright);
+}
+
+.sim-evo-need {
+  font-size: 10.5px;
+  color: var(--ui-text-dim);
+  text-align: right;
+}
+
+.sim-evo-bars {
+  display: flex;
+  gap: 4px;
+  margin: 5px 0 4px;
+}
+
+.sim-evo-bars i {
+  flex: 1;
+  height: 3px;
+  background: rgba(109, 86, 38, 0.4);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.sim-evo-bars u {
+  display: block;
+  height: 100%;
+  background: var(--ui-gold);
+  transition: width 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.sim-evo p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ui-text-dim);
+}
+
+/* ── The reaction table ───────────────────────────────────────────────────── */
+
+.sim-reactions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sim-reaction {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 3px 8px;
+  grid-template-areas: 'pair name name' '. text text';
+  align-items: center;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 2px;
+  opacity: 0.6;
+}
+
+.sim-reaction.is-live {
+  opacity: 1;
+  background: rgba(200, 162, 83, 0.09);
+}
+
+.sim-reaction-pair {
+  grid-area: pair;
+  display: flex;
+  gap: 3px;
+}
+
+.sim-reaction-pair i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.sim-reaction-pair i.is-fuego {
+  background: #d8742f;
+}
+
+.sim-reaction-pair i.is-hielo {
+  background: #6fb6d8;
+}
+
+.sim-reaction-pair i.is-rayo {
+  background: #d8c04a;
+}
+
+.sim-reaction-pair i.is-veneno {
+  background: #7fae55;
+}
+
+.sim-reaction b {
+  grid-area: name;
+  font-size: 12px;
+  color: var(--ui-text);
+}
+
+.sim-reaction-text {
+  grid-area: text;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ui-text-dim);
+}
+
+/* ── Narrow screens ───────────────────────────────────────────────────────── */
+
+@media (max-width: 1100px) {
+  .sim-body {
+    grid-template-columns: 110px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 0.8fr);
+  }
+
+  .sim-col-build {
+    grid-column: 1 / -1;
+  }
+}
+
+
+
+/* ── El árbol ──────────────────────────────────────────────────
+ *
+ * La columna del medio deja de desplazarse ella y pasa a ser un marco con una
+ * ventanilla dentro. Lo que se mueve es el lienzo, con UNA transformación:
+ * sesenta y siete fichas y sus líneas se mueven sin que el navegador tenga que
+ * recalcular un solo trazado. Desplazar la columna entera, en cambio, repinta.
+ */
+
+.sim-col-catalogue {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.sim-tree-view {
+  position: relative;
+  flex: 1;
+  min-height: 260px;
+  overflow: hidden;
+  border: 1px solid var(--ui-edge);
+  border-radius: 3px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(200, 162, 83, 0.07) 0%, transparent 62%),
+    rgba(0, 0, 0, 0.26);
+  cursor: grab;
+  /* El navegador no se lleva el gesto: aquí arrastrar mueve el árbol. */
+  touch-action: none;
+}
+
+.sim-tree-view.is-dragging {
+  cursor: grabbing;
+}
+
+.sim-tree-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.sim-tree-edges {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Una línea apagada se intuye; una encendida se sigue con el dedo. */
+.sim-edge {
+  fill: none;
+  stroke: rgba(200, 162, 83, 0.22);
+  stroke-width: 2;
+}
+
+.sim-edge.is-open {
+  stroke: var(--ui-gold);
+  stroke-width: 2.6;
+  filter: drop-shadow(0 0 5px rgba(200, 162, 83, 0.4));
+}
+
+/* El recuadro de cada rama: sólo lo justo para que se vea dónde empieza y
+   dónde acaba. Más marco y el árbol se convierte en una hoja de cálculo. */
+.sim-lane {
+  position: absolute;
+  border: 1px solid rgba(200, 162, 83, 0.13);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.015);
+  pointer-events: none;
+}
+
+.sim-lane-label {
+  position: absolute;
+  top: 7px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--ui-gold-text);
+  opacity: 0.72;
+}
+
+.sim-lane.is-fuego { border-color: rgba(214, 112, 52, 0.3); }
+.sim-lane.is-hielo { border-color: rgba(108, 170, 214, 0.3); }
+.sim-lane.is-rayo { border-color: rgba(214, 196, 92, 0.3); }
+.sim-lane.is-veneno { border-color: rgba(122, 180, 94, 0.3); }
+.sim-lane.is-fuego .sim-lane-label { color: #d67034; }
+.sim-lane.is-hielo .sim-lane-label { color: #6caad6; }
+.sim-lane.is-rayo .sim-lane-label { color: #d6c45c; }
+.sim-lane.is-veneno .sim-lane-label { color: #7ab45e; }
+
+/* La ficha, ya como nodo: tamaño fijo y sitio fijo. El tamaño tiene que ser
+   el mismo que `TILE_W`/`TILE_H` en simulator.ts, que es quien coloca. */
+.sim-card.is-node {
+  position: absolute;
+  width: 168px;
+  height: 104px;
+  overflow: hidden;
+  padding: 8px 9px;
+  gap: 4px;
+  background: linear-gradient(180deg, rgba(26, 22, 16, 0.96) 0%, rgba(12, 10, 7, 0.96) 100%);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+.sim-card.is-node .sim-card-top strong {
+  font-size: 12px;
+}
+
+/* Dos líneas de texto y lo que no quepa se corta: el resto lo dice el aviso
+   al pasar por encima. Un nodo de árbol es un icono y un nombre. */
+.sim-card.is-node p {
+  font-size: 10.5px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.sim-card.is-node .sim-rank-next,
+.sim-card.is-node .sim-tag {
+  font-size: 9.5px;
+}
+
+.sim-card.is-node.is-held {
+  border-color: var(--ui-gold);
+  box-shadow:
+    0 0 0 1px rgba(200, 162, 83, 0.35),
+    0 2px 12px rgba(0, 0, 0, 0.5);
+}
+
+/* La barra de zoom se queda quieta sobre la ventanilla, no sobre el lienzo. */
+.sim-zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border: 1px solid var(--ui-edge);
+  border-radius: 3px;
+  background: rgba(10, 8, 6, 0.82);
+}
+
+.sim-zoom-btn {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--ui-gold-text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out;
+}
+
+.sim-zoom-btn:hover {
+  border-color: var(--ui-gold-dim);
+  background: rgba(200, 162, 83, 0.14);
+}
+
+.sim-zoom-btn:active {
+  transform: scale(0.94);
+}
+
+.sim-zoom-label {
+  min-width: 42px;
+  text-align: center;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--ui-text-dim);
+}
+
+/* Una línea hacia otra rama, mientras el ratón está encima de la ficha.
+   Discontinua a propósito: dice "esto viene de lejos", que es verdad. */
+.sim-edge.is-far {
+  stroke: var(--ui-gold-bright);
+  stroke-width: 2.2;
+  stroke-dasharray: 7 5;
+  opacity: 0.9;
+}
+
+/* El padre de la ficha señalada. */
+.sim-card.is-node.is-parent {
+  border-color: var(--ui-gold-bright);
+  box-shadow:
+    0 0 0 2px rgba(222, 190, 112, 0.5),
+    0 2px 14px rgba(0, 0, 0, 0.55);
+}
+
+
+/* ── El móvil, al final del todo ────────────────────────────────────
+ *
+ * Aquí abajo y no arriba con las demás reglas de pantalla estrecha, y por un
+ * motivo concreto: una media query NO sube la especificidad. Estas reglas
+ * estaban escritas antes del bloque del árbol, así que `min-height: 260px` las
+ * pisaba y en el teléfono no cambiaba nada --- medido con
+ * `node tools/sim-movil-probe.mjs`, que decía `minH=260px` con la regla puesta.
+ */
+
+/* Pantallas bajas: la ventanilla del árbol pierde su suelo.
+ *
+ * Tenía `min-height: 260px`, y en un teléfono tumbado (390 px de alto, con la
+ * cabecera por encima) esa fila de la rejilla no mide 260: la columna se salía
+ * de su sitio y el plan se pintaba ENCIMA del árbol. El dedo tocaba el plan
+ * creyendo tocar un nodo, y el árbol parecía no responder --- que es
+ * exactamente lo que decía `tools/dedo-probe.mjs` el 12 de diciembre de 2026:
+ * debajo del dedo había un `.sim-kit-row`.
+ */
+@media (max-height: 620px) {
+  /* Un teléfono tumbado tiene 390 px de alto y el Simulador tiene tres
+   * paneles. No caben repartidos: la rejilla dejaba la ventanilla del árbol
+   * en treinta y cinco píxeles, que no es una ventanilla, y el plan se
+   * pintaba encima --- el dedo tocaba el plan creyendo tocar un nodo.
+   *
+   * Así que en pantalla baja dejan de repartirse el alto y se ponen uno
+   * debajo de otro, con el cuerpo entero deslizándose. El árbol se lleva dos
+   * tercios de la pantalla, que es lo justo para ver una rama entera, y lo
+   * demás se alcanza deslizando, que es lo normal en un teléfono.
+   */
+  .sim-body {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .sim-col {
+    overflow: visible;
+    margin-bottom: 10px;
+    /* Que no los encoja el flex: cada panel mide lo que mide su contenido y
+       lo que no cabe se alcanza deslizando el cuerpo. Sin esto, la columna
+       del arbol media treinta y dos pixeles con una ventanilla de doscientos
+       doce dentro, saliendose por abajo. */
+    flex: 0 0 auto;
+  }
+
+  /* El árbol primero. En el ordenador las oleadas van a la izquierda, que es
+     donde se leen de paso; apiladas quedaban ENCIMA, y había que deslizar
+     mil setecientos píxeles de huecos de oleada antes de ver una sola carta. */
+  .sim-col-catalogue {
+    order: 1;
+  }
+
+  .sim-col-slots {
+    order: 2;
+  }
+
+  .sim-col-build {
+    order: 3;
+  }
+
+  /* Las oleadas: una tira que se desliza a lo ancho en vez de una columna
+     alta de la que sólo se verían tres. */
+  .sim-col-slots .sim-slots {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+
+  .sim-col-slots .sim-slots > * {
+    flex: 0 0 auto;
+    min-width: 64px;
+  }
+
+  .sim-tree-view {
+    /* `height` y no `min-height`: dentro de un bloque que se desliza, el
+       suelo no basta --- el elemento se encogería a su contenido, que son
+       cero píxeles porque el lienzo va posicionado. */
+    height: 62vh;
+    min-height: 210px;
+  }
+}
+
+/* Con el dedo no hay rueda y no hay pellizco: estos tres botones son la única
+   forma de acercar el árbol, y 22 px los tapa el propio dedo. Cuarenta y
+   cuatro es lo que piden Apple y Google, y por debajo de eso se falla al de
+   al lado. */
+@media (pointer: coarse) {
+  .sim-zoom {
+    gap: 6px;
+    padding: 5px 7px;
+  }
+
+  .sim-zoom-btn {
+    width: 44px;
+    height: 44px;
+    font-size: 17px;
+  }
+
+  .sim-zoom-label {
+    min-width: 48px;
+    font-size: 12px;
+  }
+}
+
+
+/* ── The tree, branch by relic ───────────────────────────────────
+ *
+ * Thirty-nine evolutions is a list until it is grouped; eight short branches
+ * under their relic is a tree. The branch the plan actually holds is the one
+ * that gets the gold edge.
+ */
+
+.sim-filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: var(--ui-text-dim);
+}
+
+.sim-filter input {
+  accent-color: var(--ui-gold);
+  width: 13px;
+  height: 13px;
+}
+
+.sim-branch {
+  border-left: 2px solid var(--ui-edge);
+  padding-left: 8px;
+  margin-bottom: 10px;
+}
+
+.sim-branch.is-mine {
+  border-left-color: var(--ui-gold);
+}
+
+.sim-branch-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.sim-branch-head b {
+  flex: 1;
+  font-family: var(--ui-display);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ui-text-dim);
+}
+
+.sim-branch.is-mine .sim-branch-head b {
+  color: var(--ui-gold-text);
+}
+
+.sim-branch-head em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--ui-gold-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sim-branch .sim-evo {
+  margin-bottom: 5px;
+}
+
+/* The element an evolution is built from, as the same thin mark the cards
+   use. Never a fill: four saturated fills would fight the gold. */
+.sim-evo.is-fuego {
+  border-left: 2px solid #d8742f;
+}
+
+.sim-evo.is-hielo {
+  border-left: 2px solid #6fb6d8;
+}
+
+.sim-evo.is-rayo {
+  border-left: 2px solid #d8c04a;
+}
+
+.sim-evo.is-veneno {
+  border-left: 2px solid #7fae55;
+}
+
+/* ── Reactions: how you get one ──────────────────────────────── */
+
+.sim-how {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ui-text-dim);
+  border-left: 2px solid var(--ui-gold-dim);
+  padding-left: 8px;
+}
+
+/* Three rows now: the pair and the name, then what the plan still needs, then
+   what the reaction does. The dots keep a column of their own so the two text
+   rows line up under the name rather than under the dots. */
+.sim-reaction {
+  grid-template-columns: auto 1fr;
+  grid-template-areas: 'pair name' 'need need' 'text text';
+  align-items: center;
+}
+
+.sim-reaction-need {
+  grid-area: need;
+  text-decoration: none;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--ui-text-dim);
+}
+
+.sim-reaction.is-live .sim-reaction-need {
+  color: var(--ui-gold-text);
+}
+
+.sim-no-offer {
+  line-height: 1.5;
+  border-left: 2px solid var(--ui-danger);
+  padding-left: 8px;
+}
+
+/* The rank a tile's text belongs to.
+ *
+ * Quiet by design: it is a footnote on a number, not a second headline. It
+ * only matters when the player compares a tile against the same card in their
+ * build column, and that is exactly when they will look for it. */
+.sim-rank-next {
+  display: block;
+  margin-top: 5px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ui-text-dim);
+}
+
+.sim-card.is-blocked .sim-rank-next {
+  opacity: 0.5;
+}
+
+/* ── Las barras de desplazamiento ───────────────────────────────────
+ *
+ * Mismo estilo que el panel de ordenes: fina, oro apagado, sobre una via
+ * oscura. Que se vea importa — una columna que se desplaza sin decirlo es una
+ * columna cuya mitad de abajo el jugador no sabe que existe. */
+
+.sim-col {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-gold-dim) transparent;
+}
+
+.sim-col::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sim-col::-webkit-scrollbar-thumb {
+  background: var(--ui-gold-dim);
+  border-radius: 3px;
+}
+
+.sim-col::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.4);
+}

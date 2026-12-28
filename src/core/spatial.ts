@@ -8,6 +8,29 @@
 
 import type { EntityId, Vec2 } from './contracts';
 
+/**
+ * Lo más lejos que tiene sentido preguntar: el mapa mide poco más de
+ * doscientos metros de lado, así que medio kilómetro ya cubre cualquier cosa
+ * que una carta pueda pedir. No es un tope de juego, es el borde del mundo.
+ */
+const RADIO_MAXIMO = 512;
+
+/**
+ * Un radio con el que se puede trabajar.
+ *
+ * Esto no está aquí por elegancia. Los dos recorridos de abajo van de celda en
+ * celda entre un mínimo y un máximo calculados a partir del radio, y con un
+ * radio infinito ese bucle NO TERMINA NUNCA: `-Infinity` más uno sigue siendo
+ * `-Infinity`. Un solo número mal calculado en cualquier carta dejaría la
+ * pestaña clavada para siempre --- ni botones, ni recargar --- con un núcleo
+ * de la CPU al tope y la tarjeta gráfica parada. Vale más devolver nada.
+ */
+function saneRadius(radius: number, pos: Vec2): number {
+  if (!Number.isFinite(radius) || radius <= 0) return 0;
+  if (!Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return 0;
+  return radius > RADIO_MAXIMO ? RADIO_MAXIMO : radius;
+}
+
 export class SpatialHash {
   private readonly cells = new Map<number, EntityId[]>();
   private readonly positions = new Map<EntityId, Vec2>();
@@ -46,6 +69,8 @@ export class SpatialHash {
    */
   query(pos: Vec2, radius: number, out: EntityId[]): EntityId[] {
     out.length = 0;
+    radius = saneRadius(radius, pos);
+    if (radius <= 0) return out;
     const r2 = radius * radius;
     const minX = Math.floor((pos.x - radius) * this.invCell);
     const maxX = Math.floor((pos.x + radius) * this.invCell);
@@ -74,6 +99,8 @@ export class SpatialHash {
     maxRadius: number,
     filter: (id: EntityId) => boolean,
   ): EntityId | null {
+    maxRadius = saneRadius(maxRadius, pos);
+    if (maxRadius <= 0) return null;
     let best: EntityId | null = null;
     let bestD2 = maxRadius * maxRadius;
     const step = this.cellSize;

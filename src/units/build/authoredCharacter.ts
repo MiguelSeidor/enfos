@@ -35,6 +35,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CLIP_IDS, type ClipId } from '../anim/clips';
+import { shadeBody } from '@/art/bodyShading';
+import { PACK_ROUGHNESS, packTint } from '@/art/kaykit';
+import { CHARACTER_SHADING } from '@/render/lighting';
 import type { ImportedSource } from '../anim/vatImported';
 
 /**
@@ -75,7 +78,7 @@ export interface AuthoredEntry {
   /**
    * Closes the hands, because the motions do not.
    *
-   * ActorCore's clips are body mocap and leave the fingers dead straight: the
+   * Body mocap clips leave the fingers dead straight: the
    * middle finger measures a tip-to-knuckle ratio of 0.96 out of a possible
    * 1.0. A hand like that cannot hold anything -- a weapon placed perfectly
    * inside it still reads as resting against an open palm, which is what four
@@ -108,164 +111,71 @@ export interface AuthoredEntry {
  * builder, which is what lets authored creatures arrive one at a time.
  */
 export const AUTHORED_MANIFEST: Record<string, AuthoredEntry> = {
-  'creep.cleaver': { url: '/models/orc.glb', height: 2.0 },
-  // A horned demon toad, replacing the mutant. 1.25 rather than the mutant's
-  // 2.0 because this one is long and low rather than upright: the manifest
-  // normalises the bounding box in Y, so asking for 2 m of height on a
-  // sprawling quadruped would give a toad three metres from nose to tail.
-  'creep.duskrunner': { url: '/models/giang.glb', height: 1.25 },
-  'creep.spinebolt': { url: '/models/erika.glb', height: 1.75 },
-  'creep.breaker': { url: '/models/crusader.glb', height: 1.95 },
-  // The demon stands a shade taller than the Rompehuesos and is read at 79 px
-  // beside it, so the horns are what has to carry the difference, not the
-  // height. `prowler` also applies its own scale of 0.95 on top of this.
-  'creep.prowler': { url: '/models/demon.glb', height: 2.0 },
-  // The first hero with authored art. 2.62 is its own `proportions.height`, so
-  // the authored Bulwark stands exactly where the procedural one stood and no
-  // camera, health bar or selection ring has to be touched.
-  // No yawOffset, and the reason is worth keeping: the left toe bone sits 15
-  // units forward of its ankle in +Z, so the model faces +Z, and the comment
-  // on `yawOffset` above says this manifest wants -Z. A half turn was added on
-  // that reading and the owner reported Bulwark walking and swinging
-  // backwards. No character had ever set the field, so the convention it
-  // documents had never once been exercised. The engine's forward is +Z.
-  'hero.bulwark': {
-    url: '/models/bulwark.glb',
-    height: 2.62,
-    // Scale is in bone space, which is the file's own units: this character is
-    // 168.7 units tall in the GLB and stands 2.62 m in the game, so one metre
-    // is about 64 units. A 1.1 m maul from a 1.9-unit model is therefore
-    // 1.1 x 64 / 1.9, near enough 37.
-    //
-    // The hammer's orientation is stated in the HAND's own space, not solved
-    // against a pose, and that distinction is the whole of it. It was first
-    // solved as "point down in the idle pose", which happened to leave the
-    // haft lying along the forearm's own axis. At rest that reads fine; the
-    // moment the arm swings, the weapon continues the line of the arm and the
-    // whole limb becomes one pole -- "como si un palo saliese del hombro",
-    // which is exactly what it looked like. A transform solved against one
-    // pose means something different in every other pose.
-    //
-    // A fist does not hold a haft along the forearm, it holds it ACROSS the
-    // palm -- but across the palm fails the other way round, sticking the haft
-    // out horizontally while the arm hangs. Neither end of that range works,
-    // and the reason is that these hands are not posed to grip: the clips are
-    // body mocap with open, neutral hands, so there is no orientation that is
-    // simultaneously right for a weapon at rest and a weapon mid-swing.
-    //
-    // And it hangs from the FIST, not from the bone. `CC_Base_R_Hand` is the
-    // WRIST: measured on this character the closed fist sits 16.5 units beyond
-    // it, which is a quarter of a metre at the scale he is drawn. Every
-    // placement before this one pinned the haft a quarter of a metre behind
-    // the hand, so it read as floating beside the arm whichever way it
-    // pointed, and five rounds of changing the angle could never have fixed
-    // it. The attach point is now the middle of the second knuckles, taken
-    // from the bones after the fists are closed.
-    //
-    // The last half turn is about the haft's OWN axis. The head is not round:
-    // its broad face was pointing forward where it should point back. That is
-    // a different quantity from where the haft points, and confusing the two
-    // is what made "the hammer is the wrong way round" get read, over and
-    // over, as the direction of the shaft.
-    //
-    // And a hard limit, measured rather than argued: the wrist turns only 12
-    // to 35 degrees between the idle and the attack. A weapon bolted to the
-    // hand therefore holds very nearly the same angle to the forearm in both,
-    // so "hangs along the arm at rest" and "swings clear of the arm" cannot
-    // both be had from any fixed transform. The elbow is not the problem --
-    // it bends from 115 to 162 degrees in the attack, which was checked
-    // before anything was changed; it is the hammer continuing the line of
-    // the forearm that makes the bend disappear.
-    //
-    // ALL SEVEN CLIPS NOW COME FROM ONE SWORD-AND-SHIELD SET, and that is what
-    // finally fixed this. Before, the attack was an armed motion and the idle,
-    // walk and run were not: one grip cannot serve a hand posed around a
-    // weapon and three hands posed around nothing, and every hour spent on
-    // the attachment was spent on a contradiction. The armed clips also close
-    // the fingers themselves -- 0.776 against the 0.96 the unarmed ones left
-    // -- so the synthetic fist is gone.
-    //
-    // The haft runs straight across the palm, on the hand's own -Z.
-    //
-    // That is the knuckle line with the finger direction taken out of it. The
-    // four knuckles are staggered ALONG the hand as well as across it -- the
-    // pinky root sits 6.5 units further out than the index -- so a raw fit
-    // through them picks up that stagger and tilts the axis towards the
-    // fingers, which is what put the hammer along the forearm. Removing it
-    // leaves (0.03, 0, -1), where a handle actually lies in a fist.
-    //
-    // Aiming at a WORLD direction instead was tried and fails: a rigid
-    // attachment follows the hand, and the hand turns a long way between
-    // clips, so pointing the head up in the walk put it across his face in
-    // the idle. No transform flatters all seven, and none needs to -- this
-    // set was authored around a weapon in this grip, so each clip holds it
-    // the way the animator posed it.
-    //
-    // The shield itself is NOT pushed anywhere. Earlier versions shoved it
-    // off the body to clear his line of sight, which is not what a shield
-    // does and not what was asked for; the ARM opens instead, through
-    // `boneNudges` above, and the shield rides on it. Its own transform is
-    // then refitted with the arm already open -- without that it turns with
-    // the arm and ends up edge-on.
-    //
-    // A haft in a closed fist lies along the line of the knuckles, and that
-    // line can be measured rather than argued about. Fitting it through the
-    // four finger roots gives (0.025, 0.664, -0.747) in the hand's own space,
-    // passing through (-1.75, 16.99, 1.84), with 1.77 units of scatter -- the
-    // knuckles really are collinear. It is identical in all seven clips,
-    // because the fingers are posed statically.
-    //
-    // That axis sits 42 degrees off the arm, which is most of the separation
-    // the swing needed, and it was arrived at without anyone's taste. Which
-    // end the head goes on, and how it is rolled, were then settled by
-    // measuring instead of looking: head down and the striking face pointing
-    // back (-0.85 in world Z) is sign +1 with a half turn.
-    //
-    // The rest pose comes from `public/portraits/Bulwark_fullbody.jpg`, which was
-    // in the repository the whole time and which nobody opened until the
-    // owner pointed at it. It settles every question that six rounds of
-    // guessing could not: the weapon HANGS DOWN at the side, gripped near the
-    // top of its haft, head at ankle height; the shield is large -- shoulder
-    // to below the knee -- face forward, its inner edge against the body.
-    //
-    // Held BY THE GRIP: a named point on the prop is where the fist closes and
-    // it goes at the hand bone, `position = -rotation * (grip * scale)`. That
-    // is why the shield hangs off CC_Base_L_Hand and not the forearm.
-    //
-    // The shield is gripped at its centre and stood off FORWARD -- along the
-    // way he faces -- rather than sideways. Sideways was a misreading of
-    // "separarlo del cuerpo": it swung the plate out past his flank, which
-    // moved the overlap rather than removing it. Sixteen units forward takes
-    // the share of it inside the body to zero, from 7.6 at the same size with
-    // no stand-off, and the hand still sits in the hollow behind the face.
-    //
-    // A limit no placement could fix, now fixed elsewhere: the hands were OPEN. The ActorCore
-    // clips leave the fingers straight -- the middle finger measures a
-    // tip-to-knuckle ratio of 0.96 -- so nothing closes around a haft. At the
-    // game's camera distance a finger is a few pixels and the overlap reads as
-    // holding; close up it does not, and it never will without a finger-curl
-    // pass over the clips.
-    // No `fists` here, deliberately. The armed motion set closes the hands
-    // itself -- the middle finger measures 0.776 against the 0.96 the unarmed
-    // clips left -- and a grip an animator posed around a weapon beats a
-    // synthetic curl. The capability stays in the type for the next character
-    // that turns up with open hands.
-    // The left arm opens half a radian so the shield rides clear of his own
-    // line of sight. Local X negative is the axis, measured: 0.4 radians
-    // carries the hand 6.4 units to his left, and the five other directions
-    // were tried and move it less or the wrong way.
-    boneNudges: [{ bone: 'CC_Base_L_Upperarm', axis: [1, 0, 0], angle: -1.05 }],
-    attachments: [
-      {
-        url: '/models/parts/bulwark-hammer.glb', bone: 'CC_Base_R_Hand',
-        scale: 47.63, rot: [-1.603, -0.815, 3.098], pos: [-7.8, 22.3, -8.2],
-      },
-      {
-        url: '/models/parts/bulwark-shield.glb', bone: 'CC_Base_L_Hand',
-        scale: 61.95, rot: [-0.563, -0.175, 2.771], pos: [29.2, 85.7, -17],
-      },
-    ],
-  },
+  // ── KayKit cast ───────────────────────────────────────────────────────
+  //
+  // This build swaps the whole cast for KayKit's stylised low-poly characters
+  // (kaylousberg.com). The gameplay ids are untouched on purpose: balance, the
+  // wave composer and every ability still address `cleaver` and `spinebolt`,
+  // so only the art behind the name changed.
+  //
+  // What this buys, measured: the orc carried 130 bones in a 4.7 MB file; each
+  // of these carries 23 in about 1.1 MB. Every character in both packs is
+  // bound to the same `Rig_Medium`, which is also why one animation library
+  // serves all of them.
+  //
+  // Every creep is humanoid now, where the old cast had a quadruped toad among
+  // them, so HEIGHT is what carries the silhouette difference at 79 px. They
+  // are spread deliberately rather than left at the pack's own: four skeletons
+  // of identical height read as one creature repeated.
+  //
+  // The number here is the FINISHED height in metres before `EnemyDef.scale`
+  // multiplies it, so the figure on the field is `height * scale`. The two
+  // have to be read together or a creep with scale 1.15 quietly becomes the
+  // tallest thing in the match.
+  //
+  // The four free skeletons, unchanged:
+  'creep.cleaver': { url: '/models/skeleton-warrior.glb', height: 2.0 },
+  'creep.duskrunner': { url: '/models/skeleton-minion.glb', height: 1.55 },
+  'creep.spinebolt': { url: '/models/skeleton-mage.glb', height: 1.8 },
+  // The rogue moves off the Rompehuesos and onto the Acechador, which is the
+  // reading it always had: light, two blades, nothing like a 480-health
+  // bruiser. The Rompehuesos is the orc below.
+  'creep.prowler': { url: '/models/skeleton-rogue.glb', height: 1.9 },
+
+  // The paid packs. Three bands, and they are the whole point of buying them:
+  // a wave of 1.6 m skirmishers with one 2.9 m thing walking through it reads
+  // instantly, and six waves of identical-height skeletons never did.
+  //
+  // Small, 1.6-1.8:
+  'creep.bramble': { url: '/models/plant-warrior.glb', height: 1.75 },
+  'creep.corvus': { url: '/models/avian-swordsman.glb', height: 1.7 },
+  // Man-sized to a little over, 2.1-2.4:
+  'creep.necromancer': { url: '/models/skeleton-necromancer.glb', height: 2.1 },
+  'creep.automaton': { url: '/models/automaton-4gtn.glb', height: 2.3 },
+  // Giants, 2.4-2.6 before scale, so 2.75-2.9 on the field -- taller than
+  // Bulwark, who is the tallest hero at 2.62. That is deliberate: these three
+  // are the ones the player is supposed to see coming.
+  'creep.ossuary': { url: '/models/skeleton-golem.glb', height: 2.4 },
+  'creep.breaker': { url: '/models/orc-brute.glb', height: 2.6 },
+  'creep.bastion': { url: '/models/monstrosity.glb', height: 2.5 },
+  // -- Heroes ------------------------------------------------------------
+  //
+  // The long block that used to live here solved a hammer and a shield onto
+  // hands that were never posed to grip: a quarter of a metre of
+  // offset from wrist to fist, one axis for the haft and another for the
+  // head, and a measured 12-35 degrees of wrist travel that made "hangs along
+  // the arm at rest" and "swings clear mid-attack" impossible to satisfy at
+  // the same time.
+  //
+  // None of it is needed here. KayKit characters carry their weapons in the
+  // mesh and, where they do not, they carry handslot.r and handslot.l bones
+  // the artist put there for exactly this. It is the single biggest saving in
+  // the whole swap, and it is worth stating plainly: the problem was never
+  // 3D, it was buying rigs that were not built to hold anything.
+  'hero.bulwark': { url: '/models/hero-bulwark.glb', height: 2.62 },
+  'hero.oracle': { url: '/models/hero-oracle.glb', height: 2.5 },
+  'hero.talon': { url: '/models/hero-talon.glb', height: 2.5 },
+  'hero.vesper': { url: '/models/hero-vesper.glb', height: 2.5 },
 };
 
 export interface AuthoredCharacter extends ImportedSource {
@@ -394,7 +304,14 @@ export async function preloadAuthored(): Promise<void> {
         root.updateMatrixWorld(true);
         const box = new THREE.Box3().setFromObject(root);
         const size = box.getSize(new THREE.Vector3());
-        root.scale.setScalar(entry.height / Math.max(size.y, 1e-6));
+        // `bodyHeight` is written by `tools/kaykit-to-character.mjs`, which
+        // measures the character before merging its weapons in. Without it a
+        // sword that hangs below the boots or a bow held overhead counts
+        // towards the height and the roster's number shrinks the person to
+        // make room for the weapon. Models with no gear carry no such field
+        // and fall back to the box, which for them is the same thing.
+        const authoredHeight = (skinned.userData?.bodyHeight as number | undefined) ?? size.y;
+        root.scale.setScalar(entry.height / Math.max(authoredHeight, 1e-6));
         // Same once-only pattern the loader already uses below, so a bad
         // attachment names itself once instead of every frame.
         const say = (key: string, line: string) => {
@@ -479,6 +396,25 @@ export async function preloadAuthored(): Promise<void> {
         // to be flagged sRGB or the character renders washed out.
         for (const material of materials) {
           if (material.map) material.map.colorSpace = THREE.SRGBColorSpace;
+          // And fit the pack art to this scene's key light, which is where
+          // every white-silhouette character came from: bone, plate and white
+          // cloth all sit above the bloom threshold unscaled, and the 0.6
+          // roughness the converter bakes puts a sheen over the rest. The one
+          // place both can be applied, since the renderer takes these
+          // materials straight off the GLB. See art/kaykit.ts.
+          material.color.multiply(packTint());
+          material.roughness = PACK_ROUGHNESS;
+          material.metalness = 0;
+          // Units see less of the sky IBL than the world does, for the reason
+          // `CHARACTER_SHADING` gives. The procedural builder has always
+          // applied this; the authored path did not, so every pack character
+          // was carrying a full-strength, shading-free ambient from the sky on
+          // top of the key -- which is most of why bone went flat white in the
+          // sun while the same skull in shade kept its eye sockets.
+          material.envMapIntensity = CHARACTER_SHADING.envMapIntensity;
+          // Lo que está pintado casi blanco --- hueso, tela clara --- seguía
+          // quemándose al sol, y todo lo demás parecía del mismo plástico.
+          material.onBeforeCompile = shadeBody;
         }
 
         loaded.set(id, { root, mesh: skinned, clips, materials, boneNudges: entry.boneNudges });

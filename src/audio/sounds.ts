@@ -21,6 +21,7 @@
  */
 
 import { bell, rand, vary, type Voice } from './synth';
+import * as el from './elementos';
 
 export type Recipe = (v: Voice) => void;
 
@@ -475,6 +476,78 @@ export const waveHorn: Recipe = (v) => {
   horn(v, 110, 1.5, 0.62);
 };
 
+/**
+ * Una trompeta, que no es el cuerno de guerra de arriba.
+ *
+ * El cuerno es grave y lo tapa un filtro a 1700 que lo deja sordo a propósito:
+ * es un bramido lejano. Una trompeta es lo contrario --- metal cerca, brillante
+ * y con filo --- así que lleva ataque corto, cinco armónicos y el filtro muy
+ * arriba. Que suene distinto es el encargo: el dueño quiere que la oleada 50 se
+ * oiga como un anuncio, no como una oleada más.
+ */
+function trumpet(v: Voice, freq: number, at: number, length: number, gain = 1): void {
+  for (const [mult, g, detune] of [
+    [1, 0.34, 0],
+    [1, 0.3, 7],
+    [2, 0.17, -5],
+    [3, 0.09, 4],
+    [4, 0.04, 0],
+  ] as const) {
+    v.tone({
+      type: 'sawtooth',
+      freq: freq * mult * 0.985,
+      to: freq * mult,
+      glide: 0.05,
+      gain: g * gain,
+      attack: 0.03,
+      hold: length * 0.68,
+      dur: length * 0.32,
+      detune,
+      at,
+      filter: { type: 'lowpass', freq: 3600, to: 1500, q: 0.9 },
+    });
+  }
+  v.noise({
+    gain: 0.035 * gain,
+    attack: 0.02,
+    hold: length * 0.5,
+    dur: length * 0.3,
+    at,
+    filter: { type: 'bandpass', freq: 2600, q: 1.1 },
+  });
+}
+
+/**
+ * La oleada 50: trompetas anunciando que se acerca el final.
+ *
+ * Una llamada de tres notas que sube y se planta en la octava, sobre un bajo
+ * sostenido y tres golpes de tambor. Dura dos segundos y medio, bastante más
+ * que el cuerno de una oleada normal (1,1 s), porque es lo único que le dice
+ * al jugador que el juego acaba de cambiar de marcha.
+ */
+export const finalFanfare: Recipe = (v) => {
+  const G3 = 196;
+  const G4 = 392;
+  const B4 = 493.88;
+  const D5 = 587.33;
+  const G5 = 783.99;
+
+  trumpet(v, G4, 0, 0.2);
+  trumpet(v, G4, 0.21, 0.2);
+  trumpet(v, D5, 0.42, 0.48);
+  trumpet(v, B4, 0.95, 0.24, 0.9);
+  trumpet(v, D5, 1.2, 0.24, 0.95);
+  trumpet(v, G5, 1.45, 1.05);
+  // El bajo debajo de la nota larga: la fanfarria se apoya en algo, no flota.
+  trumpet(v, G3, 1.45, 1.1, 0.55);
+
+  drum(v, 0, 0.85);
+  drum(v, 0.42, 0.7);
+  drum(v, 1.45, 1);
+  drum(v, 1.78, 0.6);
+  drum(v, 2.06, 0.8);
+};
+
 /** A boss wave: a lower horn, and war drums under it. */
 export const bossHorn: Recipe = (v) => {
   horn(v, 73.4, 2.3, 0);
@@ -701,8 +774,8 @@ export const SOUNDS = {
   'attack.bladeCrit': sfx(bladeCrit, 0.61, 0.05, 0.18),
   'attack.arcane': sfx(arcaneShot, 1.1, 0.05),
   'attack.arcaneCrit': sfx(arcaneCrit, 0.79, 0.05, 0.18),
-  'attack.bow': sfx(bowShot, 0.85, 0.05),
-  'attack.bowCrit': sfx(bowCrit, 0.7, 0.05, 0.18),
+  'attack.bow': sfx(bowShot, 1.86, 0.05),
+  'attack.bowCrit': sfx(bowCrit, 2, 0.05, 0.18),
   'attack.miss': sfx(whoosh, 2.45, 0.06),
   'hero.hurt': sfx(hurt, 0.57, 0.11),
   'hero.death': ui(heroFall, 0.54, 1),
@@ -729,20 +802,56 @@ export const SOUNDS = {
   'ability.oracle.e.burst': sfx(sealBurst, 0.99, 0.2, 0.3, { priority: true, floor: 0.4 }),
   'ability.oracle.r': sfx(meteorFall, 0.89, 0.2, 0.35, { priority: true, floor: 0.5 }),
   'ability.oracle.r.impact': sfx(meteorImpact, 0.49, 0.2, 0.35, { priority: true, floor: 0.6 }),
-  'ability.talon.q': sfx(bowShot, 1, 0.12, 0.18, { priority: true, floor: 0.4 }),
-  'ability.talon.w': sfx(netThrow, 1, 0.2, 0.2, { priority: true, floor: 0.35 }),
+  'ability.talon.q': sfx(bowShot, 2.7, 0.12, 0.18, { priority: true, floor: 0.4 }),
+  'ability.talon.w': sfx(netThrow, 4, 0.2, 0.2, { priority: true, floor: 0.35 }),
   'ability.talon.w.snap': sfx(netSnap, 1, 0.12, 0.22, { priority: true, floor: 0.4 }),
-  'ability.talon.e': sfx(windStep, 1, 0.15, 0.2, { floor: 0.35 }),
-  'ability.talon.r': sfx(arrowVolley, 1, 0.2, 0.3, { priority: true, floor: 0.5 }),
-  'ability.talon.r.tick': sfx(arrowRainTick, 1, 0.25, 0.22, { floor: 0.3 }),
+  'ability.talon.e': sfx(windStep, 3.7, 0.15, 0.2, { floor: 0.35 }),
+  'ability.talon.r': sfx(arrowVolley, 2.8, 0.2, 0.3, { priority: true, floor: 0.5 }),
+  'ability.talon.r.tick': sfx(arrowRainTick, 1.3, 0.25, 0.22, { floor: 0.3 }),
   'ability.vesper.q': sfx(holyLance, 1, 0.15, 0.3, { priority: true, floor: 0.4 }),
   'ability.vesper.w': sfx(consecrate, 1, 0.25, 0.4, { priority: true, floor: 0.4 }),
   'ability.vesper.w.tick': sfx(mendTick, 1, 0.3, 0.3, { floor: 0.25 }),
   'ability.vesper.e': sfx(aegis, 1, 0.2, 0.35, { priority: true, floor: 0.4 }),
-  'ability.vesper.r': sfx(dawnBreak, 1, 0.3, 0.45, { priority: true, floor: 0.6 }),
+  'ability.vesper.r': sfx(dawnBreak, 0.57, 0.3, 0.45, { priority: true, floor: 0.6 }),
+  // Elementos. Los dos primeros se repiten por cuerpo y por reloj: intervalo
+  // largo y volumen de fondo, o cuarenta cuerpos ardiendo serían una sartén.
+  'elem.fuego': sfx(el.emberTick, 1.8, 1.1, 0.1),
+  'elem.veneno': sfx(el.poisonTick, 0.75, 1.4, 0.15),
+  'elem.fuego.infierno': sfx(el.inferno, 0.5, 0.14, 0.22),
+  'elem.hielo.sello': sfx(el.freeze, 1.2, 0.12, 0.3),
+  'elem.hielo.carambano': sfx(el.iceShatter, 0.75, 0.1, 0.28),
+  'elem.rayo.descarga': sfx(el.boltDischarge, 2, 0.11, 0.18),
+  'impact.rayoCae': sfx(el.skyBolt, 0.6, 0.12, 0.3),
+  'rx.combustion': sfx(el.combustion, 0.6, 0.15, 0.2),
+  'rx.vapor': sfx(el.steam, 0.55, 0.3, 0.2),
+  'rx.fulgor': sfx(el.fulgor, 0.6, 0.15, 0.24),
+  'rx.superconduccion': sfx(el.superconduction, 1.25, 0.18, 0.28),
+  'rx.gangrena': sfx(el.gangrene, 0.88, 0.2, 0.2),
+  'rx.corrosion': sfx(el.corrosion, 1.2, 0.2, 0.18),
+  'relic.campana': sfx(el.campanario, 0.5, 0.5, 0.4, { floor: 0.35 }),
+  'relic.singularidad': sfx(el.singularity, 0.4, 0.4, 0.3, { floor: 0.35 }),
+  'relic.clavo': sfx(el.gravityNail, 0.6, 0.2, 0.2),
+  'relic.animas': sfx(el.souls, 1.1, 0.35, 0.4),
+  // Las cartas y reliquias del 24-12-2026. Mismas materias que su elemento.
+  'relic.disco': sfx(el.discThrow, 1.6, 0.2, 0.25),
+  'relic.estrella': sfx(el.starFall, 0.5, 0.12, 0.35),
+  'relic.puno': sfx(el.giantPunch, 0.6, 0.12, 0.2),
+  'relic.moneda': ui(el.coinSave, 0.9, 1, 0.4),
+  'card.bola': sfx(el.fireball, 0.45, 0.12, 0.2),
+  'card.frasco': sfx(el.flaskBreak, 0.8, 0.15, 0.2),
+  'card.coraza.sube': sfx(el.freeze, 0.7, 0.4, 0.25),
+  'card.coraza.rota': sfx(el.iceShatter, 1, 0.2, 0.3),
+  'card.letal': sfx(el.lethalDose, 0.7, 0.16, 0.2),
+  'card.doble': sfx(el.twinStrike, 1.8, 0.08, 0.1),
+  'draft.evolucion': ui(el.evolution, 0.7, 1, 0.35),
+  'ui.click': ui(el.click, 1.2, 0.04, 0.04),
+  'ui.cards': ui(el.cardsDealt, 1.4, 0.5, 0.2),
+  'ui.cardTaken': ui(el.cardTaken, 1.4, 0.2, 0.25),
+  'ui.denied': ui(el.denied, 1.2, 0.25, 0.06),
   'boss.phase': sfx(bossPhase, 0.42, 0.5, 0.35, { priority: true, floor: 0.6 }),
   'wave.horn': ui(waveHorn, 0.34, 2, 0.35),
   'wave.bossHorn': ui(bossHorn, 0.43, 2, 0.35),
+  'wave.finalHorn': ui(finalFanfare, 0.4, 3, 0.4),
   'wave.clear': ui(waveClear, 1.08, 2, 0.3),
   'core.crack': ui(coreCrack, 0.6, 0.15, 0.25),
   'core.alarm': ui(coreAlarm, 1.6, 6, 0.3),

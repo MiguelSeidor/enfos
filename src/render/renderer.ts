@@ -4,8 +4,10 @@
  * ## Pass order, and why it is this order
  *
  * ```
+ *  -  PlanarMirror        the scene again, from under the water, when water is in view
  *  0  RenderPass          scene -> linear HDR (half float)
  *  1  N8AOPostPass        GTAO, multiplied into the beauty buffer
+ *  -  MistPass            sun and shadow through the low air, at part resolution
  *  2  EffectPass          AtmosphereEffect -> SceneGradeEffect        (still linear HDR)
  *  3  EffectPass          Bloom -> HighlightShoulder -> ToneMapping(ACES)
  *                                -> FilmGrade -> Vignette              (-> LDR)
@@ -31,6 +33,14 @@
  * building emissives — which `world/structures.ts` parks just under 1.05 on
  * purpose — over the line and smear them. After bloom, the threshold still sees
  * the un-expanded value. See effects/shoulder.ts.
+ *
+ * ## What lives on the materials instead
+ *
+ * Relief and roughness (`art/relief.ts`), light through skin and the sky's rim
+ * (`art/bodyShading.ts`), the Core's inner light (`world/crystal.ts`), water and
+ * its caustics (`world/water.ts`) and the shadow filter (`softShadows.ts`) are
+ * patches on three's own shaders. All of them read their strength from `fx.ts`,
+ * so changing tier changes numbers and recompiles nothing.
  *
  * ## Budget
  *
@@ -58,18 +68,25 @@ import { RenderKey, type RenderService } from '@/core/services';
 import { clamp, damp } from '@/core/mathx';
 import { LightRig, MOOD_AMBER_STORM, type MoodPreset } from './lighting';
 import { FittedShadow } from './shadows';
+import { installSoftShadows } from './softShadows';
 import { AtmosphereEffect } from './effects/atmosphere';
 import { FilmGradeEffect, SceneGradeEffect } from './effects/grade';
 import { HighlightShoulderEffect } from './effects/shoulder';
 import { SharpenEffect } from './effects/sharpen';
 import { OpaqueOutputEffect } from './effects/opaque';
+import { NO_MIRROR, fx, waterBodies, type WaterBody } from './fx';
+import { PlanarMirror } from './mirror';
+import { MistPass } from './mist';
+import { QualityGovernor, type QualityTier } from './governor';
 
-export type QualityTier = 'low' | 'medium' | 'high' | 'ultra';
+export type { QualityTier } from './governor';
 
 interface QualitySettings {
   shadowMapSize: number;
   /** Furthest distance from the camera at which shadows are still resolved. */
   shadowRange: number;
+  /** Sharp where the caster touches, blurred further away. */
+  softShadows: boolean;
   pixelRatioCap: number;
   ao: boolean;
   aoQuality: 'Performance' | 'Low' | 'Medium' | 'High' | 'Ultra';
@@ -79,12 +96,23 @@ interface QualitySettings {
   /** 0 disables the sharpen pass entirely. */
   sharpen: number;
   anisotropy: number;
+  /** Relieve y rugosidad de suelo y muros, de 0 a 1. */
+  relief: number;
+  /** Reflejo del agua, en partes de la resolución. 0: refleja sólo el cielo. */
+  mirror: number;
+  /** Niebla con volumen: parte de la resolución y pasos por mirada. 0: no hay. */
+  mist: number;
+  mistSteps: number;
+  /** Luz ondulante del agua, y luz que atraviesa la piel. */
+  caustics: boolean;
+  skin: boolean;
 }
 
 const QUALITY: Record<QualityTier, QualitySettings> = {
   low: {
     shadowMapSize: 1024,
     shadowRange: 90,
+    softShadows: false,
     pixelRatioCap: 1,
     ao: false,
     aoQuality: 'Performance',
@@ -93,10 +121,17 @@ const QUALITY: Record<QualityTier, QualitySettings> = {
     smaa: SMAAPreset.LOW,
     sharpen: 0,
     anisotropy: 1,
+    relief: 0,
+    mirror: 0,
+    mist: 0,
+    mistSteps: 0,
+    caustics: false,
+    skin: false,
   },
   medium: {
     shadowMapSize: 2048,
     shadowRange: 130,
+    softShadows: false,
     pixelRatioCap: 1,
     ao: true,
     aoQuality: 'Low',
@@ -105,10 +140,17 @@ const QUALITY: Record<QualityTier, QualitySettings> = {
     smaa: SMAAPreset.MEDIUM,
     sharpen: 0.35,
     anisotropy: 4,
+    relief: 1,
+    mirror: 0,
+    mist: 0,
+    mistSteps: 0,
+    caustics: true,
+    skin: true,
   },
   high: {
     shadowMapSize: 3072,
     shadowRange: 160,
+    softShadows: true,
     pixelRatioCap: 1.25,
     ao: true,
     aoQuality: 'Medium',
@@ -117,10 +159,17 @@ const QUALITY: Record<QualityTier, QualitySettings> = {
     smaa: SMAAPreset.HIGH,
     sharpen: 0.5,
     anisotropy: 8,
+    relief: 1,
+    mirror: 0.5,
+    mist: 0.4,
+    mistSteps: 12,
+    caustics: true,
+    skin: true,
   },
   ultra: {
     shadowMapSize: 4096,
     shadowRange: 200,
+    softShadows: true,
     pixelRatioCap: 1.5,
     ao: true,
     aoQuality: 'High',
@@ -129,6 +178,12 @@ const QUALITY: Record<QualityTier, QualitySettings> = {
     smaa: SMAAPreset.ULTRA,
     sharpen: 0.55,
     anisotropy: 16,
+    relief: 1,
+    mirror: 0.75,
+    mist: 0.5,
+    mistSteps: 20,
+    caustics: true,
+    skin: true,
   },
 };
 
@@ -169,6 +224,29 @@ export function defaultQualityTier(): QualityTier {
   return shortSide < 600 ? 'low' : 'medium';
 }
 
+/**
+ * El resplandor, que se puede apagar de verdad.
+ *
+ * `EffectPass` llama a `update` de todos sus efectos aunque el sombreador no los
+ * use, así que en `low` se seguían desenfocando cinco copias de la imagen para
+ * tirarlas.
+ */
+class GatedBloomEffect extends BloomEffect {
+  active = true;
+
+  override update(
+    renderer: THREE.WebGLRenderer,
+    inputBuffer: THREE.WebGLRenderTarget,
+    deltaTime?: number,
+  ): void {
+    if (this.active) super.update(renderer, inputBuffer, deltaTime);
+  }
+}
+
+/** Lo ancha que se ve el agua, en radio partido por distancia: desde cuándo refleja y desde cuándo del todo. */
+const MIRROR_FROM = 0.1;
+const MIRROR_FULL = 0.15;
+
 /** Material texture slots worth an anisotropic sampler. */
 const ANISOTROPIC_SLOTS = [
   'map',
@@ -185,38 +263,37 @@ const ANISOTROPIC_SLOTS = [
 export class RenderModule implements GameModule {
   readonly id = 'render';
   readonly order = 900;
+  /** A la vista para `tools/calidad-check.mjs`. */
+  readonly fx = fx;
 
   private composer!: EffectComposer;
   private aoPass?: N8AOPostPass;
-  private bloom!: BloomEffect;
+  private bloom!: GatedBloomEffect;
   private smaa!: SMAAEffect;
   private sharpen!: SharpenEffect;
   private sharpenPass!: EffectPass;
   private atmosphere!: AtmosphereEffect;
+  private mist!: MistPass;
   private sceneGrade!: SceneGradeEffect;
   private shoulder!: HighlightShoulderEffect;
   private filmGrade!: FilmGradeEffect;
   private lights!: LightRig;
   private shadow!: FittedShadow;
+  private readonly mirror = new PlanarMirror();
+  private mirrorScale = 0;
+  private readonly frustum = new THREE.Frustum();
+  private readonly viewProjection = new THREE.Matrix4();
+  private readonly waterSize = new THREE.Vector3();
 
   private tier: QualityTier = defaultQualityTier();
+  /** Parte de la resolución que se dibuja. Sólo baja de 1 el ajuste automático. */
+  private scale = 1;
   /**
-   * The tier the player chose, which is a ceiling rather than a setting.
-   *
-   * The governor below may run under it when the frame cannot keep up, and
-   * climbs back when it can, but never above: picking `medium` means medium is
-   * the best this machine will be asked to do.
+   * The tier the player chose is a ceiling rather than a setting: the governor
+   * may run under it when the frame cannot keep up, and climbs back when it
+   * can, but never above.
    */
-  private requestedTier: QualityTier = defaultQualityTier();
-  /** Recent frame deltas, for the governor. */
-  private readonly deltas: number[] = [];
-  /** Seconds since the last automatic change, so it cannot oscillate. */
-  private sinceChange = 0;
-  /** Presentation clock, for the penalties below. */
-  private clock = 0;
-  /** A tier that failed is off limits until this time, and longer each time. */
-  private readonly blockedUntil = new Map<QualityTier, number>();
-  private readonly penaltySeconds = new Map<QualityTier, number>();
+  private readonly governor = new QualityGovernor(this.tier);
   private mood: MoodPreset = MOOD_AMBER_STORM;
   private readonly projVec = new THREE.Vector3();
   private width = 1920;
@@ -230,6 +307,7 @@ export class RenderModule implements GameModule {
     private readonly scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
   ) {
+    installSoftShadows();
     // Set before any other module's init() runs, so every procedurally generated
     // texture is created with the tier's anisotropy already applied. This is the
     // only hook that reaches textures owned by other folders without touching
@@ -254,20 +332,18 @@ export class RenderModule implements GameModule {
     const service: RenderService = {
       scene: this.scene,
       camera: this.camera,
-      setQuality: (tier) => {
-        // A manual choice resets the ceiling and the governor's patience: the
-        // player has just told us what they want, so start from there.
-        this.requestedTier = tier;
-        this.sinceChange = 0;
-        this.deltas.length = 0;
-        // A manual choice also forgives the penalties: the player may have just
-        // changed something that makes the tier affordable again.
-        this.blockedUntil.clear();
-        this.penaltySeconds.clear();
-        this.applyQuality(tier);
+      setQuality: (tier, automatic) => {
+        this.governor.enabled = automatic;
+        this.applyQuality(this.governor.choose(tier).tier);
       },
       get quality(): QualityTier {
         return self.tier;
+      },
+      get requestedQuality(): QualityTier {
+        return self.governor.requested;
+      },
+      get renderScale(): number {
+        return self.scale;
       },
       resize: (w, h) => this.resize(w, h),
       render: (alpha, dt) => this.render(alpha, dt),
@@ -329,6 +405,9 @@ export class RenderModule implements GameModule {
     this.aoPass.configuration.color = new THREE.Color(0x0d1420);
     this.composer.addPass(this.aoPass);
 
+    this.mist = new MistPass(this.camera, this.lights.key);
+    this.composer.addPass(this.mist);
+
     // ── Pass 2: still scene-linear HDR ──
     this.atmosphere = new AtmosphereEffect(this.camera, this.mood.atmosphere);
     this.atmosphere.setSunDirection(this.lights.sunDirection);
@@ -347,7 +426,7 @@ export class RenderModule implements GameModule {
     // hero's helmet, which is bloom being used as a smear rather than as an
     // accent. Lower intensity keeps the emitters reading as emitters and gives
     // the silhouette its edge back.
-    this.bloom = new BloomEffect({
+    this.bloom = new GatedBloomEffect({
       intensity: 0.55,
       luminanceThreshold: 1.05,
       luminanceSmoothing: 0.1,
@@ -434,62 +513,18 @@ export class RenderModule implements GameModule {
    * pixel ratio. Reaching past it is what drew the whole scene twice, offset.
    */
   private governQuality(dt: number): void {
-    this.clock += dt;
-    this.sinceChange += dt;
-    // Ignore the first frames after any change: a tier switch recompiles
-    // shaders, and that spike is not a verdict on the new tier.
-    if (this.sinceChange < 1.5) {
-      this.deltas.length = 0;
-      return;
-    }
-    this.deltas.push(dt);
-    if (this.deltas.length < 90) return;
-
-    const sorted = [...this.deltas].sort((a, b) => a - b);
-    const median = sorted[Math.floor(sorted.length / 2)]!;
-    this.deltas.length = 0;
-
-    const ladder: QualityTier[] = ['low', 'medium', 'high', 'ultra'];
-    const at = ladder.indexOf(this.tier);
-    const ceiling = ladder.indexOf(this.requestedTier);
-
-    // Below 45 fps the picture is not worth the stutter.
-    if (median > 1 / 45 && at > 0) {
-      const leaving = this.tier;
-      // Remember that this tier failed, and for longer each time. Without it
-      // the governor pumps: at `low` the frame finishes early, which satisfies
-      // the climb test, so it goes back to `medium`, drowns, and drops again --
-      // measured doing exactly that, low to medium and back four times in
-      // fifteen seconds. Headroom at a cheap tier says nothing about whether
-      // the expensive one will cope.
-      // Starts at half a minute rather than ten seconds: a retry that fails
-      // costs the player a visibly bad window, so the first one should not come
-      // round while the wave that caused it is still on the field.
-      const penalty = Math.min(180, (this.penaltySeconds.get(leaving) ?? 15) * 2);
-      this.penaltySeconds.set(leaving, penalty);
-      this.blockedUntil.set(leaving, this.clock + penalty);
-      this.applyQuality(ladder[at - 1]!);
-      this.sinceChange = 0;
-      return;
-    }
-
-    // Climb only from real headroom, not from merely coping: 1/58 is a frame
-    // that is finishing early and waiting for the refresh. And only into a tier
-    // that is not still serving its sentence.
-    const next = ladder[at + 1];
-    if (median < 1 / 58 && at < ceiling && next && (this.blockedUntil.get(next) ?? 0) <= this.clock) {
-      this.applyQuality(next);
-      this.sinceChange = 0;
-    }
+    const rung = this.governor.step(dt);
+    if (rung) this.applyQuality(rung.tier, rung.scale);
   }
 
-  applyQuality(tier: QualityTier): void {
+  applyQuality(tier: QualityTier, scale = 1): void {
     this.tier = tier;
+    this.scale = scale;
     const q = QUALITY[tier];
 
     const ratioBefore = this.renderer.getPixelRatio();
     this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, MAX_PIXEL_RATIO),
+      Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, MAX_PIXEL_RATIO) * scale,
     );
     // Changing the pixel ratio resizes the canvas drawing buffer, and the
     // composer's buffers do not follow on their own: they were allocated at the
@@ -504,8 +539,14 @@ export class RenderModule implements GameModule {
     // Each tier caps the ratio differently, so this fires on every tier change
     // on any display with scaling, and `resize` is where sizing lives.
     if (this.renderer.getPixelRatio() !== ratioBefore) this.resize(this.width, this.height);
-    this.shadow.configure(q.shadowMapSize, q.shadowRange);
+    this.shadow.configure(q.shadowMapSize, q.shadowRange, q.softShadows);
     this.applyAnisotropy(q.anisotropy);
+    fx.relief.value = q.relief;
+    fx.caustics.value = q.caustics ? 1 : 0;
+    fx.skin.value = q.skin ? 1 : 0;
+    this.mirrorScale = q.mirror;
+    this.mist.configure(q.mist, q.mistSteps);
+    this.atmosphere.mist = q.mist > 0 ? this.mist : null;
 
     if (this.aoPass) {
       this.aoPass.enabled = q.ao;
@@ -513,9 +554,9 @@ export class RenderModule implements GameModule {
       this.aoPass.configuration.halfRes = q.aoHalfRes;
     }
 
-    // BlendFunction.DST makes the EffectPass drop the effect from the merged
-    // shader entirely rather than run it and discard the result, so disabling
-    // bloom actually removes its cost.
+    // BlendFunction.DST drops the effect from the merged shader; `active` is
+    // what stops the blur chain behind it, which runs regardless.
+    this.bloom.active = q.bloom;
     this.bloom.blendMode.blendFunction = q.bloom ? BlendFunction.SCREEN : BlendFunction.DST;
 
     this.smaa.applyPreset(q.smaa);
@@ -524,9 +565,19 @@ export class RenderModule implements GameModule {
     this.sharpenPass.enabled = q.sharpen > 0;
   }
 
+  /**
+   * Changes the sampler on the textures already in the GPU.
+   *
+   * It used to flag every one with `needsUpdate`, which is three's way of
+   * applying it and sends the whole image up again: on an automatic change that
+   * was every texture on the map in one frame, in the middle of the wave that
+   * had made the frame slow in the first place.
+   */
   private applyAnisotropy(level: number): void {
     const value = Math.min(level, this.renderer.capabilities.getMaxAnisotropy());
     THREE.Texture.DEFAULT_ANISOTROPY = value;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const ext = gl.getExtension('EXT_texture_filter_anisotropic');
     const seen = new Set<THREE.Texture>();
     this.scene.traverse((obj) => {
       const material = (obj as THREE.Mesh).material;
@@ -540,7 +591,12 @@ export class RenderModule implements GameModule {
           seen.add(tex);
           if (tex.anisotropy === value) continue;
           tex.anisotropy = value;
-          tex.needsUpdate = true;
+          const uploaded = (this.renderer.properties.get(tex) as { __webglTexture?: WebGLTexture })
+            .__webglTexture;
+          // Not uploaded yet: it will be created with the new value.
+          if (!uploaded || !ext) continue;
+          this.renderer.state.bindTexture(gl.TEXTURE_2D, uploaded);
+          gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, Math.max(1, value));
         }
       }
     });
@@ -560,6 +616,7 @@ export class RenderModule implements GameModule {
 
   update(dt: number): void {
     this.governQuality(dt);
+    fx.time.value += dt;
     this.lights.followCamera(this.camera);
     this.camera.updateMatrixWorld();
     this.shadow.update(this.camera, this.lights.sunDirection);
@@ -571,6 +628,38 @@ export class RenderModule implements GameModule {
   /** Scene-linear exposure multiplier. Eased over ~1/3 s. */
   setExposure(value: number): void {
     this.targetExposure = clamp(value, 0.2, 12);
+  }
+
+  /**
+   * El agua que más sitio ocupa en la pantalla, o ninguna.
+   *
+   * Sólo se refleja una por fotograma. Una fuente vista desde lejos no llega a
+   * tener reflejo que mirar, y no paga por él.
+   */
+  private waterInView(): WaterBody | null {
+    this.viewProjection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProjection);
+    let best: WaterBody | null = null;
+    let most = MIRROR_FROM;
+    for (const body of waterBodies) {
+      const across = body.box.getSize(this.waterSize).length() * 0.5;
+      const size = across / Math.max(1, body.box.distanceToPoint(this.camera.position));
+      if (size <= most || !this.frustum.intersectsBox(body.box)) continue;
+      most = size;
+      best = body;
+    }
+    fx.mirrorFade.value = clamp((most - MIRROR_FROM) / (MIRROR_FULL - MIRROR_FROM), 0, 1);
+    return best;
+  }
+
+  private reflectWater(): void {
+    const water = this.mirrorScale > 0 ? this.waterInView() : null;
+    fx.mirrorHeight.value = NO_MIRROR;
+    if (!water) return;
+    const hide = [this.lights.sky, ...waterBodies.map((body) => body.mesh)];
+    const height = water.box.max.y;
+    this.mirror.render(this.renderer, this.scene, this.camera, height, this.mirrorScale, hide);
+    fx.mirrorHeight.value = height;
   }
 
   render(_alpha: number, dt: number): void {
@@ -586,6 +675,7 @@ export class RenderModule implements GameModule {
     // the clear back on each frame is safe — every other pass draws a fullscreen
     // triangle that covers the target completely.
     this.renderer.autoClear = true;
+    this.reflectWater();
     this.composer.render(dt);
   }
 
@@ -595,8 +685,11 @@ export class RenderModule implements GameModule {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
+    // Hands every pass the drawing buffer's size, which is not the window's as
+    // soon as the pixel ratio is not 1. The ambient occlusion pass was then
+    // being resized a second time with the window's, and on any screen with
+    // scaling it worked at the wrong resolution.
     this.composer.setSize(width, height);
-    this.aoPass?.setSize(width, height);
   }
 
   project(pos: Vec2, height: number, out: { x: number; y: number }): boolean {
@@ -612,6 +705,7 @@ export class RenderModule implements GameModule {
   }
 
   dispose(): void {
+    this.mirror.dispose();
     this.composer.dispose();
     this.lights.dispose();
   }

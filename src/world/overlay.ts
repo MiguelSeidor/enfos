@@ -32,10 +32,52 @@
  * yet", which is exactly the state of a fresh checkout.
  */
 
-/** Everything the editor can place. */
-export type PropKind = 'torch' | 'brazier' | 'rock' | 'pillar' | 'banner';
+/**
+ * Everything the editor can place.
+ *
+ * The first five are the original vocabulary and keep their names and their
+ * heights, so every prop already placed in `overlay.json` still means the same
+ * thing. The rest are dressing: small, cheap, non-blocking things whose whole
+ * job is that a corner of the map should not read as somewhere nobody has ever
+ * been. All of them are baked out of the KayKit packs by
+ * `tools/kaykit-to-props.mjs`.
+ */
+export type PropKind =
+  | 'torch'
+  | 'brazier'
+  | 'rock'
+  | 'pillar'
+  | 'banner'
+  | 'barrel'
+  | 'crate'
+  | 'chest'
+  | 'rubble'
+  | 'tree'
+  | 'treeSmall'
+  | 'treeDead'
+  | 'fence'
+  | 'grave'
+  | 'bones'
+  | 'lantern';
 
-export const PROP_KINDS: readonly PropKind[] = ['torch', 'brazier', 'rock', 'pillar', 'banner'];
+export const PROP_KINDS: readonly PropKind[] = [
+  'torch',
+  'brazier',
+  'lantern',
+  'rock',
+  'rubble',
+  'pillar',
+  'banner',
+  'barrel',
+  'crate',
+  'chest',
+  'tree',
+  'treeSmall',
+  'treeDead',
+  'fence',
+  'grave',
+  'bones',
+];
 
 /**
  * Props solid enough to stop a shot, with the footprint and height the
@@ -49,6 +91,16 @@ export const PROP_KINDS: readonly PropKind[] = ['torch', 'brazier', 'rock', 'pil
 export const SIGHT_BLOCKERS: Partial<Record<PropKind, { radius: number; height: number }>> = {
   rock: { radius: 1.35, height: 1.3 },
   pillar: { radius: 0.55, height: 4.2 },
+  // A dead tree is a trunk you cannot shoot through, and a stack of crates is
+  // chest-high cover. The rest of the dressing deliberately blocks nothing:
+  // a barrel, a gravestone or a fence post is small enough that treating it as
+  // cover would make the map feel arbitrary, which is the mistake the comment
+  // above this list was written about.
+  tree: { radius: 0.75, height: 6.5 },
+  // Same trunk as `tree`: what changes between a pine and a dead tree is the
+  // canopy, and a canopy is not what a unit bumps into.
+  treeDead: { radius: 0.75, height: 6.0 },
+  crate: { radius: 0.85, height: 1.9 },
 };
 
 export interface PropPlacement {

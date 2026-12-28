@@ -11,7 +11,7 @@
  * with the balance table is worse than no card.
  */
 
-import { drawCrest, glyph, heroPortrait, type IconId } from './icons';
+import { drawCrest, glyph, heroPortrait, heroPortraitFull, type IconId } from './icons';
 
 export interface HeroCardAbility {
   key: string;
@@ -61,11 +61,18 @@ export class HeroSelect {
     confirm.className = 'menu-btn';
     confirm.textContent = 'Entrar al campo';
     confirm.addEventListener('click', () => this.confirm());
+    // The planner, beside the thing it plans for. It opens with whichever hero
+    // is selected, which is the only reason it lives on this screen rather
+    // than on the title: a build is read against a kit.
+    const simulate = document.createElement('button');
+    simulate.className = 'menu-btn subtle';
+    simulate.textContent = 'Simulador de habilidades';
+    simulate.addEventListener('click', () => this.onSimulator?.(this.selected));
     const back = document.createElement('button');
     back.className = 'menu-btn subtle';
     back.textContent = 'Volver';
     back.addEventListener('click', () => this.close());
-    actions.append(confirm, back);
+    actions.append(confirm, simulate, back);
     this.root.appendChild(actions);
   }
 
@@ -80,7 +87,9 @@ export class HeroSelect {
     const portrait = document.createElement('canvas');
     portrait.className = 'hero-card-portrait';
     drawCrest(portrait, card.palette.primary, card.palette.accent, card.id.length * 7);
-    const painted = heroPortrait(card.id);
+    // The whole hero where there is one, the bust where there is not, the
+    // crest where there is neither.
+    const painted = heroPortraitFull(card.id) ?? heroPortrait(card.id);
     const portraitBox = document.createElement('div');
     portraitBox.className = 'hero-card-portrait-box';
     portraitBox.appendChild(portrait);
@@ -151,6 +160,15 @@ export class HeroSelect {
 
   /** Invoked when the player backs out, so the caller can restore the title. */
   onCancel: (() => void) | null = null;
+
+  /**
+   * Invoked with the selected hero when the planner is asked for.
+   *
+   * The screen is NOT hidden here and the promise is not touched: the planner
+   * draws over the top and the selection is still standing underneath when it
+   * closes, so opening it costs the player nothing.
+   */
+  onSimulator: ((heroId: string) => void) | null = null;
 
   /**
    * Shows the screen and resolves with the chosen hero id.

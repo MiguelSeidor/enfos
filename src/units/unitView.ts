@@ -32,12 +32,25 @@ import { bakeImportedVat } from './anim/vatImported';
 import { getAuthored } from './build/authoredCharacter';
 import { CLIP_IDS, type ClipId } from './anim/clips';
 import { isConcealed, runtimeOf } from '@/gameplay/units';
+import type { GameEvents } from '@/core/events';
+import { playback } from '@/core/playback';
+import type { BodyLook } from './render/bodyLook';
 
 const SIM_STEP = 1 / 30;
 /** Clips that locomotion drives, and that must yield to an unfinished action. */
 const LOCOMOTION: ReadonlySet<ClipId> = new Set<ClipId>(['idle', 'walk', 'run']);
 /** Capacity per creep definition; the budget is 300 live units total. */
 const BATCH_CAPACITY = 400;
+
+/** Segundos que tarda una criatura en terminar de aparecer. */
+const ARRIVE_SECONDS = 0.35;
+/** Cuándo empieza a hundirse un cadáver y cuánto tarda. Se retira a los 1,6 s. */
+const SINK_AFTER = 1.2;
+const SINK_SECONDS = 0.4;
+/** Cada cuántos fotogramas se mueve lo que la cámara no ve. */
+const UNSEEN_EVERY = 6;
+/** Daño que no es un golpe: lo que quema o envenena no hace dar un respingo. */
+const NOT_A_BLOW = /^draft\.(fuego|veneno|bonus|hielo|luto)/;
 
 interface ViewRecord {
   unit: UnitState;
@@ -51,6 +64,13 @@ interface ViewRecord {
   scale: number;
   /** Render-time stamp of the last clip change; completes VAT one-shots. */
   clipSetAt: number;
+  /** Cuándo se puso en escena, para que aparezca creciendo. */
+  born: number;
+  /** Cuándo cayó, o -1 si está en pie. */
+  fell: number;
+  /** Tiempo de animación sin gastar mientras estuvo fuera de plano. */
+  owed: number;
+  lastStruck: number;
   prevX: number;
   prevZ: number;
   prevFacing: number;
@@ -83,6 +103,11 @@ export class UnitViewModule implements GameModule {
   /** Mirror of the engine's fixed-step accumulator; see header. */
   private accum = 0;
   private readonly warned = new Set<string>();
+  private offDamage: (() => void) | null = null;
+  private readonly frustum = new THREE.Frustum();
+  private readonly viewProjection = new THREE.Matrix4();
+  private readonly probe = new THREE.Sphere(new THREE.Vector3(), 6);
+  private frame = 0;
 
   init(ctx: GameContext): void {
     this.ctx = ctx;
@@ -97,6 +122,31 @@ export class UnitViewModule implements GameModule {
       sync: (alpha, dt) => this.sync(alpha, dt),
     };
     ctx.services.register(UnitViewKey, service);
+    this.offDamage = ctx.bus.on('unit:damage', (hit) => this.onDamage(hit));
+  }
+
+  /**
+   * El golpe, en el cuerpo de quien lo encaja.
+   *
+   * Como mucho ocho por segundo y cuerpo: seguido del todo, el destello deja de
+   * ser un golpe y se convierte en un cuerpo blanco.
+   */
+  private onDamage(hit: GameEvents['unit:damage']): void {
+    if (playback.fastForward) return;
+    const record = this.views.get(hit.targetId);
+    const view = record?.view;
+    if (!record || !(view instanceof AuthoredView) || !record.unit.alive) return;
+    if (hit.abilityId !== null && NOT_A_BLOW.test(hit.abilityId)) return;
+    if (this.time - record.lastStruck < 0.12) return;
+    record.lastStruck = this.time;
+    const from = hit.sourceId === null ? undefined : this.views.get(hit.sourceId)?.unit.pos;
+    const to = record.unit.pos;
+    const hero = record.def.kind === 'hero';
+    view.struck(from ? to.x - from.x : 0, from ? to.z - from.z : 0, hero ? 0.35 : hit.crit ? 1.7 : 1);
+    // Parado y sin nada entre manos, además, el gesto entero de encajarlo.
+    if (!hero && !view.frozen && record.clip === 'idle' && hit.crit) {
+      this.setClip(record, 'hit', 0.06, true);
+    }
   }
 
   // ── Attach / detach ─────────────────────────────────────────────────────────
@@ -112,6 +162,10 @@ export class UnitViewModule implements GameModule {
       def,
       clip: 'idle',
       clipSetAt: this.time,
+      born: this.time,
+      fell: -1,
+      owed: 0,
+      lastStruck: -1,
       scale: visual.scale > 0 ? visual.scale : 1,
       prevX: unit.pos.x,
       prevZ: unit.pos.z,
@@ -137,6 +191,9 @@ export class UnitViewModule implements GameModule {
       view.group.position.set(unit.pos.x, this.terrain.heightAt(unit.pos.x, unit.pos.z), unit.pos.z);
       view.group.rotation.y = unit.facing;
       this.root.add(view.group);
+      // Lo que nace fuera de plano no se recoloca hasta unos fotogramas después
+      // (ver `sync`): sin esto aparecería un instante en el centro del mapa.
+      view.group.updateMatrixWorld(true);
       record.view = view;
     } else if (def.kind === 'creep') {
       const batch = this.batchFor(def);
@@ -272,17 +329,23 @@ export class UnitViewModule implements GameModule {
   private autoClip(record: ViewRecord, speed: number): void {
     const unit = record.unit;
     if (!unit.alive) {
-      if (record.clip !== 'death') this.setClip(record, 'death', 0.12, true);
+      if (record.clip !== 'death') {
+        this.setClip(record, 'death', 0.12, true);
+        record.fell = this.time;
+      }
       return;
     }
     const current = record.clip;
     // Never interrupt a one-shot that is still playing.
     if (current === 'death') {
       // Unit came back (respawn/resurrect): stand up.
+      record.fell = -1;
       this.setClip(record, 'idle', 0.3, true);
       return;
     }
-    if (this.midOneShot(record)) return;
+    // Encajar un golpe no le corta el paso a nadie: si echa a andar, anda.
+    if (current === 'hit' && speed > 0.25) record.clip = 'idle';
+    else if (this.midOneShot(record)) return;
     // A stunned unit has to read as inert. Deceleration is exponential, so its
     // velocity takes about a fifth of a second to fall under the walk
     // threshold, and a creep that keeps walking for that long after a stun
@@ -321,8 +384,25 @@ export class UnitViewModule implements GameModule {
     }
   }
 
+  /** Lo que se lee del cuerpo: quemado, helado, envenenado, cargado. */
+  private lookOf(record: ViewRecord, tick: number): BodyLook {
+    if (!record.unit.alive) return 'normal';
+    const runtime = runtimeOf(record.unit.id);
+    if (!runtime) return 'normal';
+    if (runtime.frozenUntil !== undefined && tick < runtime.frozenUntil) return 'helado';
+    return runtime.look !== undefined && tick < runtime.look.until ? runtime.look.element : 'normal';
+  }
+
   private sync(alpha: number, dt: number): void {
     this.time += dt;
+    this.frame++;
+    const camera = this.ctx.camera;
+    this.viewProjection.multiplyMatrices(
+      (camera as THREE.PerspectiveCamera).projectionMatrix,
+      camera.matrixWorldInverse,
+    );
+    this.frustum.setFromProjectionMatrix(this.viewProjection);
+    const tick = this.ctx.clock.tick;
     let batchesDirty = false;
 
     for (const record of this.views.values()) {
@@ -344,10 +424,36 @@ export class UnitViewModule implements GameModule {
       this.autoClip(record, speed);
 
       if (record.view) {
-        record.view.group.position.set(x, y, z);
-        record.view.group.rotation.y = facing;
-        record.view.setSpeed(speed);
-        record.view.update(dt);
+        const group = record.view.group;
+        // Fuera de plano no hace falta mover veintitrés huesos sesenta veces por
+        // segundo. El margen son seis metros, para que su sombra llegue antes
+        // que él, y el tiempo que se salta se le devuelve entero.
+        this.probe.center.set(x, y + 1, z);
+        const seen = this.frustum.intersectsSphere(this.probe);
+        record.owed += dt;
+        const due = seen || (this.frame + unit.id) % UNSEEN_EVERY === 0;
+        group.matrixWorldAutoUpdate = due;
+        if (due) {
+          let sink = 0;
+          if (record.fell >= 0 && record.def.kind !== 'hero') {
+            const t = (this.time - record.fell - SINK_AFTER) / SINK_SECONDS;
+            if (t > 0) sink = Math.min(1, t) ** 2 * 1.1;
+          }
+          group.position.set(x, y - sink, z);
+          group.rotation.y = facing;
+          if (record.def.kind !== 'hero') {
+            const a = Math.min(1, (this.time - record.born) / ARRIVE_SECONDS);
+            group.scale.setScalar(record.scale * (1 - 0.45 * (1 - a) ** 3));
+          }
+          if (record.view instanceof AuthoredView) {
+            const look = this.lookOf(record, tick);
+            record.view.frozen = look === 'helado';
+            record.view.setLook(look);
+          }
+          record.view.setSpeed(speed);
+          record.view.update(record.owed);
+          record.owed = 0;
+        }
         // Only a creep with `traits.invisible` is ever concealed, and the call
         // leaves on its first undefined check for everybody else.
         const view = record.view as { setConcealed?: (on: boolean) => void };
@@ -379,6 +485,7 @@ export class UnitViewModule implements GameModule {
   }
 
   dispose(): void {
+    this.offDamage?.();
     for (const record of this.views.values()) {
       if (record.view) record.view.dispose();
     }

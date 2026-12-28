@@ -46,6 +46,8 @@
 
 import * as THREE from 'three';
 import { clamp } from '@/core/mathx';
+import { fx } from './fx';
+import { softness } from './softShadows';
 
 export class FittedShadow {
   private readonly viewCenter = new THREE.Vector3();
@@ -64,6 +66,8 @@ export class FittedShadow {
   private rangeCap = 200;
   private lastRadius = 0;
   private lastTexel = 0;
+  /** Edge that widens with distance to the caster, instead of a fixed one. */
+  private soft = true;
 
   constructor(private readonly light: THREE.DirectionalLight) {
     light.castShadow = true;
@@ -80,8 +84,9 @@ export class FittedShadow {
     return this.lastTexel;
   }
 
-  configure(mapSize: number, rangeCap: number, casterHeadroom = 90): void {
+  configure(mapSize: number, rangeCap: number, soft: boolean, casterHeadroom = 90): void {
     this.rangeCap = rangeCap;
+    this.soft = soft;
     this.casterHeadroom = casterHeadroom;
     if (mapSize === this.mapSize && this.light.shadow.map !== null) return;
     this.mapSize = mapSize;
@@ -175,5 +180,8 @@ export class FittedShadow {
     const depthRange = cam.far - cam.near;
     this.light.shadow.bias = -(texel * 0.55) / depthRange;
     this.light.shadow.normalBias = texel * 1.6;
+    this.light.shadow.radius = this.soft ? softness(texel, depthRange, radius) : 0;
+    fx.sunReach.value = depthRange;
+    fx.sunHand.value = 0.06 / (radius * 2);
   }
 }

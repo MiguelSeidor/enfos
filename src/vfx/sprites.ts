@@ -85,9 +85,21 @@ export const SPRITE = {
   rune: 5,
   dust: 6,
   ember: 7,
+  /** Lengua de fuego, de pie. Con `stretch` se alinea con su subida. */
+  flame: 8,
+  /** Media luna de corriente: el aire, que no se ve, visto. */
+  wind: 9,
+  /** Aro con un brillo: lo que rezuma. */
+  bubble: 10,
+  /** Trazo quebrado con una rama. Un arco eléctrico, no una raya. */
+  bolt: 11,
+  /** Disco de sol: macizo, dentado y con el centro abierto. */
+  disc: 12,
+  /** Un puño, nudillos por delante. Con `stretch` mínimo apunta hacia donde va. */
+  fist: 13,
 } as const;
 
-export const SPRITE_COUNT = 8;
+export const SPRITE_COUNT = 14;
 const SPRITE_SIZE = 128;
 
 /**
@@ -169,6 +181,120 @@ function spriteTexel(layer: number, x: number, y: number): [number, number] {
       const a = sstep(1.05, 0.02, r) * (0.3 + 0.55 * g) * 0.95;
       return [clamp01(0.5 + 0.5 * g), clamp01(a)];
     }
+    case SPRITE.flame: {
+      // Gota con la punta arriba, y la punta ondea: el ancho lo manda la altura
+      // y el eje se desvía cada vez más hacia arriba, que es lo que separa una
+      // llama de una hoja.
+      const t = clamp01((y + 0.92) / 1.84);
+      const sway = 0.3 * Math.sin(t * 6.4 + 0.4) * t;
+      const n = fbm(x * 3.6 + 17, y * 2.6 + 5, 6121, 3);
+      // Ancha abajo y en punta arriba. Con un perfil simétrico salía un pétalo.
+      const profile = t < 0.26 ? Math.sqrt(t / 0.26) : Math.pow(1 - (t - 0.26) / 0.74, 1.25);
+      const half = 0.46 * profile * (0.66 + 0.68 * n);
+      if (half <= 0.01) return [0, 0];
+      const rel = Math.abs(x - sway) / half;
+      const a = sstep(1, 0.42, rel) * sstep(0, 0.12, t) * sstep(1, 0.8, t);
+      // Un segundo cuerpo más frío dentro del borde y el corazón abajo.
+      const heart = Math.exp(-rel * rel * 3.4) * sstep(0.95, 0.15, t);
+      return [clamp01(0.36 + heart * 0.7), clamp01(a * (0.7 + 0.3 * n))];
+    }
+    case SPRITE.wind: {
+      const ang = Math.atan2(y, x);
+      // Tres arcos concéntricos que se afinan hacia la cola.
+      let a = 0;
+      const arcs: [number, number, number][] = [
+        [0.8, 0.055, 0],
+        [0.58, 0.04, 0.7],
+        [0.38, 0.03, 1.5],
+      ];
+      for (const [radius, width, turn] of arcs) {
+        let u = (ang + Math.PI + turn) / (Math.PI * 2);
+        u -= Math.floor(u);
+        const taper = sstep(0, 0.5, u) * sstep(0.72, 0.6, u);
+        a += Math.exp(-Math.pow((d - radius) / (width * (0.35 + u)), 2)) * taper;
+      }
+      return [clamp01(0.55 + a * 0.4), clamp01(a * 0.95)];
+    }
+    case SPRITE.bubble: {
+      const rim = Math.exp(-Math.pow((d - 0.7) / 0.1, 2));
+      const body = sstep(0.74, 0.6, d) * 0.22;
+      const gx = x + 0.26;
+      const gy = y - 0.3;
+      const glint = Math.exp(-(gx * gx + gy * gy) * 60);
+      return [clamp01(0.42 + rim * 0.35 + glint), clamp01(rim * 0.85 + body + glint)];
+    }
+    case SPRITE.bolt: {
+      // Poligonal fija de arriba abajo, más una rama. Fija y no aleatoria: la
+      // variedad la pone el giro con que nace cada partícula.
+      const pts: [number, number][] = [
+        [0.08, 0.95],
+        [-0.2, 0.52],
+        [0.14, 0.3],
+        [-0.12, -0.12],
+        [0.22, -0.38],
+        [-0.04, -0.95],
+      ];
+      const fork: [number, number][] = [
+        [0.14, 0.3],
+        [0.5, 0.06],
+        [0.62, -0.3],
+      ];
+      const near = (list: [number, number][]): number => {
+        let best = 9;
+        for (let i = 1; i < list.length; i++) {
+          const [ax, ay] = list[i - 1]!;
+          const [bx, by] = list[i]!;
+          const lx = bx - ax;
+          const ly = by - ay;
+          const k = clamp01(((x - ax) * lx + (y - ay) * ly) / (lx * lx + ly * ly));
+          best = Math.min(best, Math.hypot(x - ax - lx * k, y - ay - ly * k));
+        }
+        return best;
+      };
+      const m = near(pts);
+      const f = near(fork);
+      const ends = sstep(1, 0.7, Math.abs(y));
+      const core = Math.exp(-m * m * 900) * ends + Math.exp(-f * f * 1500) * 0.6;
+      const skirt = (Math.exp(-m * m * 60) * 0.34 + Math.exp(-f * f * 90) * 0.16) * ends;
+      return [clamp01(0.5 + core * 0.6), clamp01(core + skirt)];
+    }
+    case SPRITE.disc: {
+      const ang = Math.atan2(y, x);
+      // Dientes de sierra y no de engranaje: inclinados, dicen hacia dónde gira.
+      const t = (ang / (Math.PI * 2)) * 10;
+      const saw = t - Math.floor(t);
+      const edge = 0.74 + saw * 0.2;
+      const body = sstep(edge, edge - 0.05, d) * sstep(0.2, 0.25, d);
+      const rim = Math.exp(-Math.pow((d - 0.66) / 0.035, 2)) * 0.5 + Math.exp(-Math.pow((d - 0.29) / 0.03, 2)) * 0.5;
+      const rays = Math.pow(Math.max(0, Math.cos(ang * 5 + d * 2.4)), 3) * sstep(0.3, 0.42, d) * sstep(0.62, 0.5, d);
+      return [clamp01(0.5 + rim * 0.7 + rays * 0.35 + saw * 0.12 * sstep(0.68, 0.72, d)), body];
+    }
+    case SPRITE.fist: {
+      // Cuatro dedos doblados, el pulgar cruzado por delante y la muñeca. La
+      // fila 0 de la textura es la de abajo, y los nudillos van delante.
+      const v = -y;
+      const box = (cx: number, cy: number, hw: number, hh: number, r: number): number => {
+        const qx = Math.abs(x - cx) - hw + r;
+        const qy = Math.abs(v - cy) - hh + r;
+        return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+      };
+      let best = 9;
+      const put = (dist: number): void => {
+        // Lo de delante tapa: donde se tocan dos piezas queda la línea oscura.
+        best = Math.min(best, dist);
+      };
+      put(box(-0.57, 0.24, 0.19, 0.42, 0.13));
+      put(box(-0.2, 0.33, 0.2, 0.5, 0.13));
+      put(box(0.19, 0.32, 0.2, 0.49, 0.13));
+      put(box(0.56, 0.2, 0.18, 0.4, 0.13));
+      const hand = box(0, 0, 0.7, 0.5, 0.2);
+      const wrist = box(0.04, -0.66, 0.42, 0.3, 0.12);
+      const thumb = box(-0.14, -0.3, 0.52, 0.18, 0.17);
+      const all = Math.min(best, hand, wrist, thumb);
+      const top = thumb < 0.03 ? thumb : best < 0.01 ? best : Math.min(hand, wrist);
+      const depth = clamp01(-top / 0.09);
+      return [clamp01(0.16 + depth * 0.62 + 0.14 * v), sstep(0.02, -0.02, all)];
+    }
     default: {
       // ember
       const core = Math.exp(-d * d * 52);
@@ -229,9 +355,11 @@ export const DECAL = {
   sigil: 2,
   /** Generic turbulence, sampled by the analytic ground shapes to break up rings. */
   grain: 3,
+  /** Un líquido derramado: borde con lóbulos, más claro donde se acaba. */
+  puddle: 4,
 } as const;
 
-export const DECAL_COUNT = 4;
+export const DECAL_COUNT = 5;
 const DECAL_SIZE = 256;
 
 /** Returns `[r, g, b, a]` in 0..1. */
@@ -291,6 +419,19 @@ function decalTexel(layer: number, x: number, y: number): [number, number, numbe
         sstep(0.96, 0.86, d);
       const a = clamp01(r1 + r2 * 0.8 + r3 * 0.6 + tri(0) * 0.7 + tri(Math.PI / 3) * 0.7 + ticks);
       return [1, 0.72, 1, a];
+    }
+    case DECAL.puddle: {
+      // El borde son lóbulos redondos y no ruido: un líquido se junta. En
+      // blanco, porque el color lo pone quien lo derrama.
+      const lobes =
+        Math.sin(ang * 3 + 0.7) * 0.05 + Math.sin(ang * 5 + 2.1) * 0.045 + Math.sin(ang * 8 + 4.2) * 0.022;
+      const r = d / (0.88 + lobes);
+      const body = sstep(1, 0.95, r);
+      const rim = Math.exp(-Math.pow((r - 0.93) / 0.045, 2));
+      const swirl = fbm(x * 2.6 + 9 + y * 1.4, y * 2.6 + 3, 7717, 4);
+      const gleam = sstep(0.56, 0.66, swirl) * sstep(0.9, 0.6, r);
+      const v = clamp01(0.34 + swirl * 0.3 + gleam * 0.3 + rim * 0.6);
+      return [v, v, v, clamp01(body * (0.78 + rim * 0.22))];
     }
     default: {
       const n = fbm(x * 3.4 + 31, y * 3.4 + 12, 5527, 5);
@@ -363,10 +504,15 @@ export function makeHeightField(
   const raw = new Float32Array(n * n);
   let lo = Infinity;
   let hi = -Infinity;
+  // Cada texel guarda la altura de su CENTRO, que es donde la lee la gráfica.
+  // Repartidos de borde a borde (i / (n - 1)) el mapa entero quedaba corrido
+  // hasta medio metro hacia fuera, y en el pasillo donde se pelea, que va
+  // cuesta abajo, las manchas y los anillos salían seis centímetros bajo tierra
+  // y rotos a trozos.
   for (let j = 0; j < n; j++) {
-    const z = bounds.minZ + (j / (n - 1)) * spanZ;
+    const z = bounds.minZ + ((j + 0.5) / n) * spanZ;
     for (let i = 0; i < n; i++) {
-      const x = bounds.minX + (i / (n - 1)) * spanX;
+      const x = bounds.minX + ((i + 0.5) / n) * spanX;
       const h = heightAt(x, z);
       raw[j * n + i] = h;
       if (h < lo) lo = h;

@@ -5,9 +5,11 @@
   position: absolute;
   top: 0.9rem;
   left: 50%;
-  /* Tucked under the wave banner, which is the other always-present piece of
-     match chrome, so the two read as one cluster. */
-  transform: translate(-50%, 3.4rem);
+  /* Under the wave banner, which is the other always-present piece of match
+     chrome, so the two read as one cluster -- with one row of clearance left
+     between them for `.hud-wave-advance`, which appears and disappears every
+     wave and must not push these around when it does. */
+  transform: translate(-50%, 6.9rem);
   z-index: 40;
   width: 2.2rem;
   height: 2.2rem;
@@ -157,14 +159,21 @@ body.is-attack-move .ui-root::after {
 
 /* Surrender sits beside pause, one step further down the same cluster, and is
    tinted like the danger it is so the two are never confused at a glance. */
+/* Three now, evenly spaced about the centre line of the banner: pause,
+   settings, surrender. Left to right in order of how often they are pressed
+   and how much they cost to press by accident. */
 .surrender-button {
-  transform: translate(-50%, 3.4rem) translateX(2.6rem);
+  transform: translate(-50%, 6.9rem) translateX(2.9rem);
   color: #e2a09a;
   border-color: #7a3a32;
 }
 
-.pause-button:not(.surrender-button) {
-  transform: translate(-50%, 3.4rem) translateX(-0.4rem);
+.pause-button:not(.surrender-button):not(.settings-button) {
+  transform: translate(-50%, 6.9rem) translateX(-2.9rem);
+}
+
+.settings-button {
+  transform: translate(-50%, 6.9rem);
 }
 
 .surrender-button:hover {

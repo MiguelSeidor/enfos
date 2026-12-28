@@ -15,17 +15,26 @@
  * up. Only when that client reports it is caught up does the clock resume.
  * A player who does not return in time forfeits.
  *
+ * ## Lo que llega de fuera
+ *
+ * Este proceso está abierto a internet y lo que recibe no lo ha escrito el
+ * juego: lo ha escrito cualquiera. La regla es que nada de lo que mande un
+ * desconocido puede tumbar el proceso, ocupar memoria sin límite ni llegarles a
+ * los demás tal cual. Qué se aguanta y qué no está en «Límites», más abajo, y
+ * `tests/servidor.test.js` le hace al servidor todo lo que aquí se dice que
+ * aguanta. Lo que no puede impedir está en `docs/SEGURIDAD.md`.
+ *
  * Run with `npm run server` (Node 23.6+ runs this TypeScript directly). In
  * production it also serves the built client from `dist/`, so one process —
  * one Railway service — hosts the whole game. `PORT` comes from the
  * environment, as hosting platforms require.
  */
 
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { extname, normalize, resolve, sep } from 'node:path';
-import { randomBytes, randomInt } from 'node:crypto';
+import { createServer, type IncomingMessage } from 'node:http';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
+import { sanitizeCommand } from '../src/gameplay/commandShape.ts';
+import { creaWeb } from './web.ts';
 import {
   HASH_EVERY_TICKS,
   HERO_KEYS,
@@ -49,7 +58,6 @@ import {
 } from '../src/net/protocol.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
-const STATIC_DIR = resolve(process.env.STATIC_DIR ?? 'dist');
 /** Overridable so the forfeit path can be tested without waiting a minute. */
 const GRACE_MS = Number(process.env.RECONNECT_GRACE_SECONDS ?? RECONNECT_GRACE_SECONDS) * 1000;
 /** A rejoining client replaying a long match gets longer, but not forever. */
@@ -57,10 +65,36 @@ const LOADING_LIMIT_MS = 5 * 60 * 1000;
 /** How long a pause holds the clock before the match restarts by itself. */
 const PAUSE_MS = Number(process.env.PAUSE_SECONDS ?? PAUSE_SECONDS) * 1000;
 
-/** Largest message a client may send, in characters. Commands are tiny. */
+// ── Límites ──────────────────────────────────────────────────────────────────
+
+/** Largest message a client may send, in bytes. Commands are tiny. */
 const MAX_MESSAGE = 2048;
 /** Commands one player may send per turn; more is a stuck key or abuse. */
 const MAX_COMMANDS_PER_TURN = 20;
+/**
+ * Órdenes de un jugador en toda una partida. Se guardan todas, para quien tenga
+ * que volver, así que sin tope son memoria que se le regala a cualquiera. Dos
+ * horas dando cuatro por segundo sin parar no llegan a la mitad.
+ */
+const MAX_COMMANDS_PER_MATCH = 60_000;
+/** Mensajes por segundo que se le atienden a una conexión, y cuántos de golpe. */
+const MESSAGES_PER_SECOND = 40;
+const MESSAGE_BURST = 160;
+/** Conexiones a la vez, en total y desde una misma dirección. 0 quita el límite. */
+const MAX_CLIENTS = Number(process.env.MAX_CLIENTS ?? 1000);
+const MAX_PER_IP = Number(process.env.MAX_PER_IP ?? 40);
+/** Segundos que tiene quien se conecta para decir quién es. */
+const GREET_MS = Number(process.env.GREET_SECONDS ?? 10) * 1000;
+/** Una partida que sigue abierta pasado esto no la está jugando nadie. */
+const MATCH_LIMIT_MS = 5 * 60 * 60 * 1000;
+/** Salas que se enseñan en la lista. */
+const MAX_LISTED = 50;
+/**
+ * Webs desde las que se puede jugar contra este servidor, además de la que
+ * sirve él mismo. Separadas por comas: `https://mi-juego.com`.
+ */
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean);
+
 /** Turns the clock keeps running after a forfeit, so the forfeit turn is delivered and played. */
 const DRAIN_TURNS = 30;
 /** Recoveries a match may need before it is called irrecoverable. */
@@ -73,6 +107,11 @@ interface Client {
   greeted: boolean;
   room: Room | null;
   alive: boolean;
+  /** De dónde viene, para contar cuántas tiene abiertas. Ni se guarda ni se escribe. */
+  from: string;
+  /** Mensajes que aún se le atienden; se rellena solo. Ver `allowed`. */
+  budget: number;
+  budgetAt: number;
 }
 
 interface Member {
@@ -90,6 +129,8 @@ interface Member {
   disconnectedAt: number | null;
   loadingSince: number | null;
   sentThisTurn: number;
+  /** Órdenes que lleva en toda la partida. */
+  sent: number;
   /** When this player paused the match, or null. */
   pausedAt: number | null;
   /** Pauses left this match. */
@@ -102,6 +143,7 @@ interface Room {
   hostId: string;
   members: Member[];
   started: boolean;
+  startedAt: number;
   seed: number;
   turn: number;
   /** Wall-clock time turn 0 would have happened, adjusted after every pause. */
@@ -141,6 +183,42 @@ function broadcast(room: Room, msg: ServerMessage): void {
   }
 }
 
+/**
+ * Un nombre que se puede enseñar en la pantalla de otro y escribir en un
+ * registro: sin etiquetas, sin saltos de línea y sin las letras invisibles que
+ * dan la vuelta al texto o lo estiran hacia arriba.
+ */
+function cleanName(raw: unknown): string {
+  const text = typeof raw === 'string' ? raw.slice(0, 200) : '';
+  const name = text
+    .replace(/[\p{C}\p{Zl}\p{Zp}<>&"`]/gu, ' ')
+    .replace(/\p{M}{3,}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return [...name].slice(0, 20).join('').trim() || 'Jugador';
+}
+
+/**
+ * Si a esta conexión se le atiende un mensaje más. Cada una tiene un cupo que se
+ * va rellenando: jugando no se gasta ni la cuarta parte.
+ */
+function allowed(client: Client): boolean {
+  const now = performance.now();
+  client.budget = Math.min(MESSAGE_BURST, client.budget + ((now - client.budgetAt) / 1000) * MESSAGES_PER_SECOND);
+  client.budgetAt = now;
+  if (client.budget < 1) return false;
+  client.budget--;
+  return true;
+}
+
+/** Compara dos claves sin que el tiempo que tarda diga cuánto se parecen. */
+function sameToken(a: string, b: unknown): boolean {
+  if (typeof b !== 'string' || a.length !== b.length || a === '') return false;
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
 /** Four letters, no I/O/0/1 look-alikes, so a code read aloud is unambiguous. */
 function newCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -171,6 +249,7 @@ function summaries(): RoomSummary[] {
     if (room.members.length >= capacity) continue;
     const host = room.members.find((m) => m.client.id === room.hostId);
     out.push({ code: room.code, mode: room.mode, host: host?.client.name ?? '—', players: room.members.length, capacity });
+    if (out.length >= MAX_LISTED) break;
   }
   return out;
 }
@@ -186,6 +265,7 @@ function newRoom(mode: RoomMode, hostId: string): Room {
     hostId,
     members: [],
     started: false,
+    startedAt: 0,
     seed: 0,
     turn: 0,
     clockStart: 0,
@@ -268,9 +348,12 @@ function forfeit(room: Room, member: Member): void {
     stopRoom(room);
     return;
   }
-  // With a player gone the match cannot continue for long: keep the clock
-  // running just long enough for the forfeit turn to be delivered and played.
-  if (room.drain === null) room.drain = DRAIN_TURNS;
+  // Con un equipo entero fuera la partida ha terminado: el reloj sigue lo justo
+  // para que esa última orden llegue y se juegue. Si al que se va le queda un
+  // compañero, siguen: antes, en un tres contra tres, bastaba con que uno se
+  // marchara para quitarles la partida a los otros cinco.
+  const teamLeft = room.members.every((m) => m.gone || m.team !== member.team);
+  if (teamLeft && room.drain === null) room.drain = DRAIN_TURNS;
   updateClock(room);
 }
 
@@ -295,6 +378,7 @@ function joinRoom(client: Client, room: Room): void {
     disconnectedAt: null,
     loadingSince: null,
     sentThisTurn: 0,
+    sent: 0,
     pausedAt: null,
     pauses: PAUSES_PER_PLAYER,
   });
@@ -320,6 +404,7 @@ function maybeStart(room: Room): void {
   if (!room.members.every((m) => m.ready && m.hero)) return;
 
   room.started = true;
+  room.startedAt = Date.now();
   room.seed = randomInt(1, 2 ** 31 - 1);
   // Slots in join order; the host is slot 0.
   room.members.forEach((m, i) => {
@@ -379,6 +464,10 @@ function updateClock(room: Room): void {
 
 function tick(room: Room): void {
   const now = Date.now();
+  if (now - room.startedAt > MATCH_LIMIT_MS) {
+    stopRoom(room);
+    return;
+  }
   // Deadlines first: a player out of time forfeits, which may unpause.
   for (const m of room.members) {
     if (m.gone) continue;
@@ -424,11 +513,16 @@ function recordHash(room: Room, member: Member, tick: number, hash: number): voi
   // Nothing to compare while somebody is rebuilding their simulation: their
   // reports belong to the old, wrong timeline.
   if (room.desynced || room.resyncing || tick % HASH_EVERY_TICKS !== 0) return;
+  // Sólo de un momento que ya ha pasado y hace poco. Quien se inventara ticks
+  // del futuro iría llenando la tabla de abajo sin que nada la vaciara.
+  const last = room.turn * TURN_TICKS;
+  if (tick <= 0 || tick > last || tick < last - HASH_EVERY_TICKS * 40) return;
   let byTick = room.hashes.get(tick);
   if (!byTick) {
     byTick = new Map();
     room.hashes.set(tick, byTick);
   }
+  if (byTick.has(member.slot)) return;
   byTick.set(member.slot, hash >>> 0);
   const expected = room.members.filter((m) => !m.gone).length;
   if (byTick.size >= expected) {
@@ -495,7 +589,7 @@ function resume(client: Client, msg: Extract<ClientMessage, { t: 'resume' }>): v
   };
   if (msg.version !== PROTOCOL_VERSION) return fail('Versión del juego distinta a la del servidor. Recarga la página.');
   const room = rooms.get(String(msg.code ?? '').toUpperCase());
-  const member = room?.members.find((m) => m.token !== '' && m.token === msg.token);
+  const member = room?.members.find((m) => sameToken(m.token, msg.token));
   if (!room || !member || member.gone) return fail('La partida ya no está disponible');
   const have = Number.isInteger(msg.haveTurn) ? Math.max(0, Math.min(msg.haveTurn, room.turn)) : 0;
 
@@ -534,12 +628,13 @@ function handle(client: Client, msg: ClientMessage): void {
 
   switch (msg.t) {
     case 'hello': {
+      if (client.greeted) return;
       if (msg.version !== PROTOCOL_VERSION) {
         send(client, { t: 'error', message: 'Versión del juego distinta a la del servidor. Recarga la página.' });
         client.ws.close();
         return;
       }
-      client.name = String(msg.name ?? '').trim().slice(0, 20) || 'Jugador';
+      client.name = cleanName(msg.name);
       client.greeted = true;
       send(client, { t: 'welcome', id: client.id });
       return;
@@ -548,7 +643,9 @@ function handle(client: Client, msg: ClientMessage): void {
       send(client, { t: 'rooms', rooms: summaries() });
       return;
     case 'create': {
-      const mode: RoomMode = msg.mode in ROOM_CAPACITY ? msg.mode : '1v1';
+      // `hasOwn` y no `in`: "constructor" también está «dentro», y una sala de
+      // ese modo no tiene número de plazas.
+      const mode: RoomMode = Object.hasOwn(ROOM_CAPACITY, String(msg.mode)) ? msg.mode : '1v1';
       leaveRoom(client);
       const created = newRoom(mode, client.id);
       rooms.set(created.code, created);
@@ -627,11 +724,12 @@ function handle(client: Client, msg: ClientMessage): void {
     case 'cmd': {
       if (!room || !member || !room.started || !member.connected || member.gone) return;
       if (++member.sentThisTurn > MAX_COMMANDS_PER_TURN) return;
-      const cmd = msg.cmd as { kind?: unknown } | null;
-      // Shape is validated by every client identically when the command is
-      // booked; the server only refuses what is obviously not a command, and
-      // never lets a client act for anyone but itself.
-      if (!cmd || typeof cmd !== 'object' || typeof cmd.kind !== 'string') return;
+      // Rebuilt, not passed along: what reaches the others and stays in the
+      // history is a command of the game and nothing else, whatever arrived.
+      // Every client runs the same filter again, and the slot is this
+      // member's: nobody gets to act for anyone but themselves.
+      const cmd = sanitizeCommand(msg.cmd);
+      if (!cmd || ++member.sent > MAX_COMMANDS_PER_MATCH) return;
       room.pending.push({ slot: member.slot, cmd });
       return;
     }
@@ -641,58 +739,8 @@ function handle(client: Client, msg: ClientMessage): void {
       }
       return;
     case 'ping':
-      send(client, { t: 'pong', at: msg.at });
+      if (Number.isFinite(msg.at)) send(client, { t: 'pong', at: msg.at });
       return;
-  }
-}
-
-// ── HTTP: the built client, for a single-service deployment ─────────────────
-
-const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
-  '.glb': 'model/gltf-binary',
-  '.wasm': 'application/wasm',
-  '.map': 'application/json',
-};
-
-async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const url = new URL(req.url ?? '/', 'http://localhost');
-  if (url.pathname === '/health') {
-    res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
-    return;
-  }
-  const rel = normalize(decodeURIComponent(url.pathname)).replace(/^[/\\]+/, '');
-  // Two pages are served from here: the landing at `/` and the game at
-  // `/play/`. A directory request resolves to the `index.html` inside it, which
-  // is what turns `/play/` into the game rather than into a read of a folder.
-  const asDirectory = rel === '' || url.pathname.endsWith('/');
-  const path = resolve(STATIC_DIR, asDirectory ? `${rel}${rel === '' ? '' : '/'}index.html` : rel);
-  // Never serve anything outside the build directory.
-  if (path !== STATIC_DIR && !path.startsWith(STATIC_DIR + sep)) {
-    res.writeHead(403).end();
-    return;
-  }
-  try {
-    const body = await readFile(path);
-    res.writeHead(200, { 'content-type': MIME[extname(path)] ?? 'application/octet-stream' }).end(body);
-  } catch {
-    // Unknown paths fall back to the page they belong to: anything under
-    // `/play` is the game, everything else is the landing. Falling back to the
-    // landing for a game URL would drop a reconnecting player on the marketing
-    // site instead of back into their match.
-    try {
-      const fallback = rel.startsWith('play') ? 'play/index.html' : 'index.html';
-      const index = await readFile(resolve(STATIC_DIR, fallback));
-      res.writeHead(200, { 'content-type': MIME['.html'] }).end(index);
-    } catch {
-      res.writeHead(404, { 'content-type': 'text/plain' }).end('Servidor de partidas activo. Cliente no compilado.');
-    }
   }
 }
 
@@ -702,29 +750,121 @@ function log(text: string): void {
   console.log(`[${new Date().toISOString().slice(11, 19)}] ${text}`);
 }
 
-const http = createServer((req, res) => void serveStatic(req, res));
-const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: MAX_MESSAGE });
+const web = creaWeb(process.env.STATIC_DIR ?? 'dist');
+const http = createServer((req, res) => {
+  web(req, res).catch((error: unknown) => {
+    log(`petición fallida: ${(error as Error).message}`);
+    res.destroy();
+  });
+});
+// Quien abre una conexión y va soltando letras una a una no la tiene para siempre.
+http.headersTimeout = 15_000;
+http.requestTimeout = 30_000;
 
-wss.on('connection', (ws) => {
-  const client: Client = { id: `p${nextClientId++}`, ws, name: 'Jugador', greeted: false, room: null, alive: true };
+/**
+ * De dónde viene una conexión. Detrás de un alojamiento, todas llegan desde su
+ * propia red privada y la dirección de verdad la apunta él en una cabecera. Esa
+ * cabecera sólo se cree cuando la conexión viene de ahí: a quien se conecta
+ * directamente le bastaría con escribirse una distinta cada vez.
+ */
+function fromOf(req: IncomingMessage): string {
+  const bare = (ip: string): string => ip.trim().replace(/^::ffff:/, '');
+  const inside = (ip: string): boolean =>
+    /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|f[cd]|fe80)/i.test(ip);
+  const direct = bare(req.socket.remoteAddress ?? '');
+  if (!inside(direct)) return direct;
+  const chain = String(req.headers['x-forwarded-for'] ?? '').split(',').map(bare).filter(Boolean);
+  // De derecha a izquierda: lo de la derecha lo ha escrito el alojamiento, lo
+  // de la izquierda puede venir escrito de casa.
+  return chain.reverse().find((ip) => !inside(ip)) ?? direct;
+}
+
+/** Cuántas conexiones abiertas tiene cada dirección. */
+const openFrom = new Map<string, number>();
+
+/**
+ * Si se deja entrar a una conexión. Una página de otra web puede abrir
+ * conexiones desde el navegador de quien la visite; el navegador dice de qué
+ * página salen, y sólo valen las nuestras. Lo que no es un navegador no lo dice
+ * y pasa: los límites de abajo son también para eso.
+ */
+function admits(req: IncomingMessage): 200 | 403 | 429 | 503 {
+  const origin = req.headers.origin;
+  if (origin !== undefined && !ALLOWED_ORIGINS.includes(origin)) {
+    let host = '';
+    try {
+      host = new URL(origin).host;
+    } catch {
+      return 403;
+    }
+    if (host !== req.headers.host) return 403;
+  }
+  if (MAX_CLIENTS > 0 && clients.size >= MAX_CLIENTS) return 503;
+  if (MAX_PER_IP > 0 && (openFrom.get(fromOf(req)) ?? 0) >= MAX_PER_IP) return 429;
+  return 200;
+}
+
+const wss = new WebSocketServer({
+  server: http,
+  path: '/ws',
+  maxPayload: MAX_MESSAGE,
+  // Un navegador no manda pings, y contestarlos sin freno es una manera
+  // conocida de llenarle la memoria a un servidor.
+  autoPong: false,
+  verifyClient: ({ req }: { req: IncomingMessage }, done: (ok: boolean, code?: number) => void) => {
+    const code = admits(req);
+    done(code === 200, code);
+  },
+});
+
+wss.on('connection', (ws, req) => {
+  const from = fromOf(req);
+  const client: Client = {
+    id: `p${nextClientId++}`,
+    ws,
+    name: 'Jugador',
+    greeted: false,
+    room: null,
+    alive: true,
+    from,
+    budget: MESSAGE_BURST,
+    budgetAt: performance.now(),
+  };
   clients.set(client.id, client);
+  openFrom.set(from, (openFrom.get(from) ?? 0) + 1);
+  const greeting = setTimeout(() => {
+    if (!client.greeted) ws.terminate();
+  }, GREET_MS);
 
+  // Un mensaje demasiado grande o una trama mal hecha llegan por aquí. Sin
+  // nadie escuchando, Node lo trata como un fallo del programa y lo cierra: con
+  // tres mil letras cualquiera acababa con las partidas de todos.
+  ws.on('error', () => ws.terminate());
   ws.on('pong', () => (client.alive = true));
   ws.on('message', (data) => {
-    const text = data.toString();
-    if (text.length > MAX_MESSAGE) return;
+    if (!allowed(client)) return ws.terminate();
     let msg: ClientMessage;
     try {
-      msg = JSON.parse(text) as ClientMessage;
+      msg = JSON.parse(String(data)) as ClientMessage;
     } catch {
       return;
     }
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
-    handle(client, msg);
+    try {
+      handle(client, msg);
+    } catch (error) {
+      // Un mensaje que rompe algo aquí es cosa de quien lo manda, no de los demás.
+      log(`mensaje "${msg.t.slice(0, 12).replace(/\W/g, '')}" fallido: ${(error as Error).message}`);
+      ws.terminate();
+    }
   });
   ws.on('close', () => {
+    clearTimeout(greeting);
     dropClient(client);
     clients.delete(client.id);
+    const left = (openFrom.get(from) ?? 1) - 1;
+    if (left > 0) openFrom.set(from, left);
+    else openFrom.delete(from);
   });
 });
 

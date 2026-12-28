@@ -21,6 +21,7 @@ import {
   LANDMARKS,
   MAP_HALF,
   MAP_SIZE,
+  MAX_CLIMB,
   MAX_LEVEL,
   MIN_LEVEL,
   PLAY_RADIUS,
@@ -52,7 +53,7 @@ export interface CellQuery {
  * Mirrored in x, like `landmarkDistance`: the map is symmetric and the
  * landmark table holds one side of it.
  */
-function insideSolid(x: number, z: number): boolean {
+export function insideSolid(x: number, z: number): boolean {
   const u = Math.abs(x);
   for (const l of LANDMARKS) {
     if (!l.solid) continue;
@@ -61,6 +62,43 @@ function insideSolid(x: number, z: number): boolean {
     if (dx * dx + dz * dz < l.solid * l.solid) return true;
   }
   return false;
+}
+
+/**
+ * El edificio en el que un cuerpo de radio `pad` estaría metido, si lo está.
+ *
+ * `insideSolid` responde por un PUNTO, y la rejilla de transitable que lo usa
+ * tiene celdas de 4 m: basta con que el centro de la celda caiga fuera del
+ * círculo para que la celda entera cuente como pisable, aunque medio edificio
+ * esté dentro. Medido el 2026-12-10 en partida: en una oleada normal había
+ * cuerpos DENTRO del núcleo, y con monstruos sembrados alrededor de los
+ * edificios, 22 de 48 acabaron dentro del núcleo, de una tienda o de la
+ * fuente. Eso es lo que el dueño ve como "desaparecen de mi vista": están
+ * metidos en la columna de piedra.
+ *
+ * Esto responde por el DISCO, que es lo que de verdad ocupa un cuerpo, y
+ * devuelve además el centro (ya desreflejado a la x del mundo) y cuánto se ha
+ * metido, para que quien llame pueda empujarlo hacia fuera en vez de sólo
+ * prohibirle el paso.
+ */
+export function solidHit(
+  x: number,
+  z: number,
+  pad = 0,
+): { cx: number; cz: number; depth: number } | null {
+  const u = Math.abs(x);
+  const side = x < 0 ? -1 : 1;
+  for (const l of LANDMARKS) {
+    if (!l.solid) continue;
+    const dx = u - l.u;
+    const dz = z - l.v;
+    const reach = l.solid + pad;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < reach * reach) {
+      return { cx: l.u * side, cz: l.v, depth: reach - Math.sqrt(d2) };
+    }
+  }
+  return null;
 }
 
 export class TerrainFieldData {
@@ -80,6 +118,25 @@ export class TerrainFieldData {
   readonly aoGrid = new Float32Array(SAMPLE_RES * SAMPLE_RES);
   /** Max absolute level difference to a neighbouring cell. */
   readonly cliffiness = new Float32Array(CELLS * CELLS);
+  /**
+   * Cuántas casillas sin salida se sellaron en la última construcción.
+   *
+   * Se publica para que `validateWorld` pueda decirlo en voz alta: cero es lo
+   * normal en un mapa bien autorado, y un número grande dice que la elevación
+   * ha cambiado de forma que deja pozos --- información útil, aunque el sellado
+   * ya haya impedido que nadie se caiga en ellos. Ver `sealTraps`.
+   */
+  trapped = 0;
+  /**
+   * Qué casillas concretas selló la última construcción.
+   *
+   * `trapped` dice cuántas; esto dice cuáles, que es lo que hace falta para
+   * poder medir cómo eran. Sin esta máscara no hay forma de comprobar que el
+   * sellado se llevó por delante los pozos hundidos --- una vez sellados ya no
+   * son transitables, así que cualquier recuento hecho sobre el mapa terminado
+   * sale cero y no distingue "no había" de "ya está arreglado".
+   */
+  readonly trappedMask = new Uint8Array(CELLS * CELLS);
 
   readonly elevation: ElevationField;
 
@@ -88,6 +145,9 @@ export class TerrainFieldData {
     this.buildLevels();
     this.buildCorners();
     this.buildHeightGrid();
+    // Después de `buildHeightGrid`, siempre: el sellado pregunta alturas, y
+    // antes de esta línea `heightAt` devuelve ceros.
+    this.sealTraps();
     this.buildAo();
   }
 
@@ -298,7 +358,143 @@ export class TerrainFieldData {
     this.deriveFromLevels();
     this.buildCorners();
     this.buildHeightGrid();
+    this.sealTraps();
     this.buildAo();
+  }
+
+  /**
+   * Quita de `walkable` toda casilla desde la que no se puede volver al Núcleo.
+   *
+   * ## El fallo que esto cierra
+   *
+   * `canStand`, en movement.ts, dice la verdad y es asimétrico a propósito:
+   * *"Climbing is limited; dropping is not — falling off a ledge is allowed."*
+   * Y `walkable` no sabía nada de eso: marcaba una casilla por lo que ES (en
+   * juego, dentro del nivel, en ruta o en base), nunca por si tiene SALIDA.
+   *
+   * Juntas las dos cosas, cualquier casilla transitable al pie de un
+   * acantilado es una trampa de un solo sentido. Se entra cayendo, que está
+   * permitido, y no se sale, porque una terraza sube 2,6 m en aproximadamente
+   * un metro y eso es pendiente 2,6 contra un tope de 0,55. El dueño se cayó
+   * en una en la oleada 16 y se quedó ahí hasta que acabó la partida. Y lo que
+   * fotografió en la 18 --- un esqueleto "caminando bajo tierra" hasta el
+   * Núcleo --- es la misma geometría vista desde fuera: un canal hundido entre
+   * terrazas por el que un cuerpo anda a dos metros y medio por debajo del
+   * suelo que lo rodea, tapado por el acantilado de delante.
+   *
+   * ## Por qué sellar y no dejar escalar
+   *
+   * Dejar subir acantilados rompe el mapa entero: la ruta autorada deja de ser
+   * la ruta, que es justo lo que `walkable` ya existía para evitar. Y rescatar
+   * al héroe teletransportándolo sería mover la ficha del jugador sin que él
+   * la mueva. Lo correcto es que una casilla de la que no se puede salir no
+   * sea transitable: así ni el héroe cae dentro (`canStand` la rechaza) ni el
+   * buscador de caminos mete a nadie.
+   *
+   * ## Cómo se calcula
+   *
+   * Las aristas son dirigidas, porque la regla lo es: de `a` a `b` se puede si
+   * `b` es transitable y la subida de `a` a `b` no pasa de `MAX_CLIMB`. Lo que
+   * se quiere es el conjunto de casillas desde las que SE LLEGA al Núcleo, así
+   * que la inundación sale del Núcleo y recorre las aristas al revés. Una
+   * pasada basta: si `a` llega al Núcleo, todas las casillas de su camino
+   * llegan también, así que quitar las que no llegan nunca corta una ruta de
+   * las que sí.
+   *
+   * La pendiente se mide muestreando el segmento entre centros de casilla en
+   * tramos cortos y quedándose con el peor, no dividiendo la diferencia total
+   * por los cuatro metros. Esa división promedia el acantilado con el llano
+   * que tiene al lado y da 0,65 donde la unidad se encuentra 2,6: daría por
+   * escalable justo el borde que no lo es.
+   */
+  private sealTraps(): void {
+    const reaches = this.escapeSet();
+    this.trapped = 0;
+    this.trappedMask.fill(0);
+    for (let c = 0; c < CELLS * CELLS; c++) {
+      if (!this.walkable[c] || reaches[c]) continue;
+      this.walkable[c] = 0;
+      this.trappedMask[c] = 1;
+      this.trapped++;
+    }
+  }
+
+  /**
+   * Qué casillas transitables tienen salida al Núcleo. Ver `sealTraps`.
+   *
+   * Público porque `validateWorld` lo vuelve a correr sobre el mapa ya sellado
+   * para comprobar que no queda ninguna sin salida. Una comprobación que
+   * usara su propia copia de esta inundación comprobaría su copia, no ésta.
+   */
+  escapeSet(): Uint8Array {
+    const total = CELLS * CELLS;
+    const centre = (c: number): { x: number; z: number } => ({
+      x: -MAP_HALF + ((c % CELLS) + 0.5) * CELL,
+      z: -MAP_HALF + (((c / CELLS) | 0) + 0.5) * CELL,
+    });
+
+    /** ¿Se puede ir andando de `a` a `b`? Sólo la subida está limitada. */
+    const climbable = (a: number, b: number): boolean => {
+      const p = centre(a);
+      const q = centre(b);
+      const STEPS = 8;
+      let prev = this.heightAt(p.x, p.z);
+      const run = CELL / STEPS;
+      for (let k = 1; k <= STEPS; k++) {
+        const t = k / STEPS;
+        const h = this.heightAt(p.x + (q.x - p.x) * t, p.z + (q.z - p.z) * t);
+        if ((h - prev) / run > MAX_CLIMB) return false;
+        prev = h;
+      }
+      return true;
+    };
+
+    const reaches = new Uint8Array(total);
+    const core = LANDMARKS.find((l) => l.kind === 'core');
+    if (!core) return reaches;
+
+    const queue = new Int32Array(total);
+    let qt = 0;
+    // Las dos bases: el mapa es simétrico y cada equipo tiene el suyo. Una
+    // casilla vale si llega a CUALQUIERA de los dos, que es lo que significa
+    // "tiene salida" --- un creep va a uno y el héroe vuelve al otro.
+    //
+    // El centro del Núcleo es sólido, así que no se puede sembrar ahí: se
+    // siembra un anillo justo por fuera de su huella, que es lo mismo que
+    // hace `validateWorld` y por la misma razón.
+    for (const sign of [-1, 1] as const) {
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2;
+        const r = (core.solid ?? 5) + 2;
+        const c = this.cellIndex(sign * core.u + cos(a) * r, core.v + sin(a) * r);
+        if (this.walkable[c] && !reaches[c]) {
+          reaches[c] = 1;
+          queue[qt++] = c;
+        }
+      }
+    }
+
+    let qh = 0;
+    while (qh < qt) {
+      const b = queue[qh++]!;
+      const i = b % CELLS;
+      const j = (b / CELLS) | 0;
+      const neigh = [
+        i > 0 ? b - 1 : -1,
+        i < CELLS - 1 ? b + 1 : -1,
+        j > 0 ? b - CELLS : -1,
+        j < CELLS - 1 ? b + CELLS : -1,
+      ];
+      for (const a of neigh) {
+        // Arista al revés: me interesa `a` si desde `a` se puede llegar a `b`.
+        if (a < 0 || reaches[a] || !this.walkable[a]) continue;
+        if (!climbable(a, b)) continue;
+        reaches[a] = 1;
+        queue[qt++] = a;
+      }
+    }
+
+    return reaches;
   }
 
   /** Cell index for a world position, or null when outside the grid. */

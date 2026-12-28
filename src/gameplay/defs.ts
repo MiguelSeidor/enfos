@@ -25,6 +25,32 @@ import type { StatBlock, StatModifier } from '@/core/contracts';
  */
 export const ENEMY_SPEED_SCALE = 0.62;
 
+/**
+ * La oleada en la que empieza el tramo final.
+ *
+ * A partir de aquí la partida cambia de marcha de golpe y a la vista: suenan
+ * trompetas, el recuadro de oleadas se enciende en rojo, los monstruos salen
+ * al doble de vida, de velocidad de movimiento y de velocidad de ataque, salen
+ * el doble de ellos, y empiezan a venir Generales.
+ *
+ * Vive aquí, en el fichero de definiciones, porque lo leen tres sitios que no
+ * se pueden importar entre ellos: el módulo de unidades, el de oleadas y la
+ * interfaz. Un número suelto copiado en tres sitios es la forma segura de que
+ * las trompetas suenen en una oleada y el rojo se encienda en otra.
+ */
+export const FINAL_WAVE_FROM = 50;
+
+/**
+ * Cuánto se multiplica a los monstruos del tramo final: vida, velocidad de
+ * movimiento y velocidad de ataque, las tres por igual.
+ *
+ * Esto mueve la base, que normalmente no se toca --- el balanceo vive en el
+ * héroe, en las cartas y en las reliquias. La movemos porque el dueño lo pidió
+ * expresamente tras llegar a la oleada 52 en modo torreta sin que lo tocaran:
+ * es una decisión suya, no un ajuste mío.
+ */
+export const FINAL_WAVE_MULT = 2;
+
 /** Baseline every stat block starts from, so definitions only state deltas. */
 export const BASE_STATS: StatBlock = {
   maxHealth: 100,
@@ -106,7 +132,9 @@ export interface EnemyDef {
 export const ENEMIES: Record<string, EnemyDef> = {
   cleaver: {
     characterId: 'creep.cleaver',
-    name: 'Orco carnicero',
+    // Named for an orc it has not been since the KayKit swap, and there is a
+    // real orc in the roster now -- the Rompehuesos. Called what it is.
+    name: 'Guerrero esquelético',
     behavior: 'marcher',
     stats: stats({ maxHealth: 190, attackDamage: 16, attackSpeed: 0.85, moveSpeed: 5.6, armor: 4 }),
     bounty: { gold: 12, xp: 14 },
@@ -115,7 +143,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
   },
   duskrunner: {
     characterId: 'creep.duskrunner',
-    name: 'Devorador',
+    name: 'Esquirla',
     behavior: 'hunter',
     stats: stats({
       maxHealth: 120,
@@ -131,7 +159,9 @@ export const ENEMIES: Record<string, EnemyDef> = {
   },
   spinebolt: {
     characterId: 'creep.spinebolt',
-    name: 'Arquera',
+    // Fires a bolt of magic from a staff, not an arrow from a bow. The name
+    // came from a goblin crossbow that this build does not have.
+    name: 'Brujo esquelético',
     behavior: 'skirmisher',
     stats: stats({
       maxHealth: 105,
@@ -145,6 +175,11 @@ export const ENEMIES: Record<string, EnemyDef> = {
     scale: 0.95,
     ranged: true,
   },
+  // The one def in this file with no model behind it. It is out of the wave
+  // pool for that reason and has been since the lite build started; the
+  // Nigromante below is the caster that ships. Giving it art is a line in
+  // `tools/kaykit-to-character.mjs`, an entry in AUTHORED_MANIFEST and a line
+  // in `waves.ts`, in that order.
   hexwright: {
     characterId: 'creep.hexwright',
     name: 'Hechicero',
@@ -163,8 +198,12 @@ export const ENEMIES: Record<string, EnemyDef> = {
     ranged: true,
   },
   bastion: {
+    // The Monstrosity: a farm thing stitched together, a pitchfork in one hand
+    // and a barn door strapped to the other arm. The door is why the stat
+    // block fits without being touched -- 14 armour and a siege walk is what
+    // somebody carrying a door moves like.
     characterId: 'creep.bastion',
-    name: 'Ogro',
+    name: 'Engendro remendado',
     behavior: 'siege',
     stats: stats({
       maxHealth: 620,
@@ -228,7 +267,11 @@ export const ENEMIES: Record<string, EnemyDef> = {
    * left alone is a mounting cost, not a runaway one.
    */
   necromancer: {
-    characterId: 'creep.cleaver',
+    // Its own model now, from the full Skeletons pack: a skull in a purple
+    // robe with a skull-topped staff. It used to borrow the plain warrior,
+    // which made the one creep in the wave worth killing first look exactly
+    // like the ones worth ignoring.
+    characterId: 'creep.necromancer',
     name: 'Nigromante',
     behavior: 'skirmisher',
     stats: stats({
@@ -271,10 +314,15 @@ export const ENEMIES: Record<string, EnemyDef> = {
    * in the middle of a pack a real decision rather than a free damage window.
    */
   breaker: {
-    // Its own art slot, not the Ogro's: this one ships as authored art and the
-    // Ogro does not.
+    // The Orc Brute, and the stun is the whole reason it gets that model
+    // rather than a bigger skeleton: the player has to be able to see, across
+    // a field, which of the things in the wave is the one that can take the
+    // controls away. A green two-metre-nine orc among bone-white skeletons is
+    // not something you miss.
+    //
+    // It had the skeleton rogue, which went to the Acechador, where it belongs.
     characterId: 'creep.breaker',
-    name: 'Rompehuesos',
+    name: 'Bruto orco',
     behavior: 'hunter',
     stats: stats({
       maxHealth: 480,
@@ -287,6 +335,110 @@ export const ENEMIES: Record<string, EnemyDef> = {
     cost: 30,
     scale: 1.1,
     traits: { stunOnHit: { chance: 0.22, seconds: 0.9 } },
+  },
+
+  // ── The Mystery Series and the Skeletons pack ────────────────────────────
+  //
+  // Four creatures that had no def at all, written to fill the gaps the curve
+  // had rather than to be interesting on their own. Before them the pool was
+  // four creeps wide and a wave at 10 looked like a wave at 3 with more of
+  // everything in it.
+
+  /**
+   * A wall that walks.
+   *
+   * Armour, not health: it is the first creep that punishes a hero who leans
+   * on raw attack speed, and it arrives early enough -- wave 4 -- that the
+   * lesson lands before the numbers get large. Slow, so it can always be
+   * walked away from.
+   */
+  bramble: {
+    characterId: 'creep.bramble',
+    name: 'Guardián de zarzas',
+    behavior: 'marcher',
+    stats: stats({
+      maxHealth: 260,
+      attackDamage: 15,
+      attackSpeed: 0.75,
+      moveSpeed: 4.8,
+      armor: 11,
+    }),
+    bounty: { gold: 16, xp: 18 },
+    cost: 14,
+    scale: 1,
+  },
+
+  /**
+   * A duelist.
+   *
+   * The Devorador is fast and fragile; this one is fast and hard to hit, which
+   * is a different problem: evasion wastes the big slow swing rather than
+   * surviving it, so a hero built around one heavy hit feels it where a hero
+   * who chips does not.
+   */
+  corvus: {
+    characterId: 'creep.corvus',
+    name: 'Espadachín avial',
+    behavior: 'hunter',
+    stats: stats({
+      maxHealth: 175,
+      attackDamage: 17,
+      attackSpeed: 1.35,
+      moveSpeed: 8.2,
+      armor: 2,
+      evasion: 0.16,
+    }),
+    bounty: { gold: 18, xp: 20 },
+    cost: 16,
+    scale: 0.95,
+  },
+
+  /**
+   * Armoured against magic.
+   *
+   * The counterpart to the Guardián: that one blunts weapons, this one blunts
+   * spells. A machine, so the resistance reads off the model instead of
+   * needing a tooltip.
+   */
+  automaton: {
+    characterId: 'creep.automaton',
+    name: 'Autómata 4-GTN',
+    behavior: 'marcher',
+    stats: stats({
+      maxHealth: 330,
+      attackDamage: 24,
+      attackSpeed: 0.9,
+      moveSpeed: 5.4,
+      armor: 5,
+      magicResist: 0.35,
+    }),
+    bounty: { gold: 22, xp: 26 },
+    cost: 20,
+    scale: 1,
+  },
+
+  /**
+   * Health and nothing else.
+   *
+   * Deliberately the dumbest creep in the file: no armour, no resistance, no
+   * trait, 620 health and a slow heavy swing. It is the one that makes a wave
+   * take TIME, which is what lets everything else in that wave reach the
+   * Core while the hero is busy.
+   */
+  ossuary: {
+    characterId: 'creep.ossuary',
+    name: 'Gólem de hueso',
+    behavior: 'siege',
+    stats: stats({
+      maxHealth: 620,
+      attackDamage: 40,
+      attackSpeed: 0.45,
+      moveSpeed: 3.4,
+      armor: 2,
+    }),
+    bounty: { gold: 30, xp: 34 },
+    cost: 26,
+    scale: 1.15,
   },
 };
 
@@ -398,25 +550,72 @@ export const HEROES: Record<string, HeroDef> = {
     title: 'Guardián del Vado',
     stats: stats({
       maxHealth: 640,
-      healthRegen: 3.2,
+      // Frontline regeneration, and the reason it is this high.
+      //
+      // Measured over five seeds, both melee heroes collapse in the OPENING on
+      // part of the roster of seeds -- Bulwark 54/42/53/59/8, Vesper
+      // 51/55/8/11/41 -- while neither ranged hero ever does. The leak logs
+      // say why: a hero who has to stand in contact is worn under 30 %, walks
+      // to the fountain, and the wave streams through an unheld junction. It
+      // is never a death; it is absence.
+      //
+      // This stat does not grow with level, which is exactly the shape the
+      // problem has. Ten a second against a 1,000 health bar in wave 8 is
+      // real recovery between contacts; against 17,000 at wave 50 it is
+      // noise. It buys the opening without touching the late game, where the
+      // difficulty is supposed to live.
+      healthRegen: 11,
       maxMana: 240,
       manaRegen: 2.4,
-      attackDamage: 26,
+      // 29 and 5.9 a level, up from 26 and 4.2. The case is in the shape of
+      // the roster after the owner's two rounds of cuts, and it is the same
+      // case for Talon below.
+      //
+      // Crit chance, crit damage and lifesteal are multipliers on a hero who
+      // SWINGS. A hero who casts does not use one of them. The cuts therefore
+      // fell on two of the four heroes and almost missed the other two:
+      // measured over six seeds, the Oracle lost nine waves and Vesper eight,
+      // while Bulwark lost twenty-two and Talon thirty-one. That is not four
+      // heroes being balanced down, it is two of them being removed from the
+      // game, and the standing goal is that every one of them can win a solo
+      // match.
+      //
+      // So the power comes back where it cannot print a lie. The shared cards
+      // stay exactly as the owner set them: `describe` receives no hero, so a
+      // per-hero number on a card face would be false for somebody reading
+      // it. A hero's own growth line is read as that hero's growth line, and
+      // it is the only honest place for a per-hero correction.
+      attackDamage: 29,
       attackSpeed: 0.95,
       attackRange: 2.6,
       moveSpeed: 6.6,
       armor: 9,
       critChance: 0.08,
     }),
-    growth: { maxHealth: 78, attackDamage: 4.2, armor: 1.1, maxMana: 22, spellPower: 3.4 },
+    growth: { maxHealth: 78, attackDamage: 5.9, armor: 1.1, maxMana: 22, spellPower: 3.4 },
     scale: 1,
   },
+  /**
+   * Tougher than he was: 430 health and 3 armour became 520 and 5, and both
+   * grow faster.
+   *
+   * Measured holding the junction alone, his lowest health in a wave sat
+   * between 31 and 46 % from wave 16 onwards -- he was walking home to the
+   * fountain again and again, and every one of those trips is an undefended
+   * junction and a leak. He lost on wave 30 in all three seeds.
+   *
+   * The giveaway was that making his storm hit 56 % harder bought exactly one
+   * wave. His wall was never his damage: it was that the frailest hero in the
+   * game is the one this mode asks to stand where the whole wave walks past.
+   * He is still the frailest -- Talon has more health and Bulwark half as much
+   * again -- but a mage in the lane has to be able to stay in it.
+   */
   oracle: {
     characterId: 'hero.oracle',
     name: 'Oracle',
     title: 'Voz del Umbral',
     stats: stats({
-      maxHealth: 430,
+      maxHealth: 520,
       healthRegen: 1.9,
       maxMana: 480,
       manaRegen: 5.2,
@@ -424,10 +623,41 @@ export const HEROES: Record<string, HeroDef> = {
       attackSpeed: 0.8,
       attackRange: 12,
       moveSpeed: 6.2,
-      armor: 3,
-      spellPower: 28,
+      armor: 5,
+      // 25, down from 28. See the growth note below: the first trim, 7.5 to
+      // 6.3 a level, moved him from six victories in six to six victories in
+      // six. His leaks went from 0/0/2/0/7/0 to 4/2/0/1/3/2 of a pool of
+      // twelve, which is a rounding error, not a harder game.
+      spellPower: 25,
     }),
-    growth: { maxHealth: 46, attackDamage: 2.6, maxMana: 44, spellPower: 7.5, armor: 0.6 },
+    /*
+     * Spell power growth 7.5 -> 5.2, in two measured steps, and this is a
+     * trim rather than a tax.
+     *
+     * He is the only hero the cuts did not reach: measured over six seeds
+     * after them he still won all six, with 0, 0, 2, 0, 7 and 0 leaks of a
+     * pool of twelve, which is not a hard game. The owner's standard is
+     * "difficult to win, not impossible", and winning six from six without
+     * being troubled fails it from the easy side just as surely as Talon's
+     * mean of 24 fails it from the other.
+     *
+     * Spell power rather than health or mana because spell power is what his
+     * whole kit converts into cleared waves, and because he is already
+     * documented as the frailest hero in the game -- taking durability off
+     * him would put back the fountain problem that was measured and fixed,
+     * instead of the clear speed that is actually too high.
+     *
+     * 6.3 was the first attempt and it did nothing at all -- still six wins
+     * from six. Taken together with the base coming down from 28 to 25, this
+     * is about 28 % off his spell power at the level he reaches by wave 60,
+     * and the point of saying so here is that the first number was not a
+     * measurement, it was a guess that the measurement refused.
+     *
+     * 4.2 since 2026-12-26: measured over whole matches with a player who
+     * walks, shops and retreats, he won twenty of twenty-two at 5.2 whatever
+     * cards he picked. At 4.2 he wins about seven in ten.
+     */
+    growth: { maxHealth: 60, attackDamage: 2.6, maxMana: 44, spellPower: 4.2, armor: 0.9 },
     scale: 1,
     ranged: true,
   },
@@ -447,41 +677,92 @@ export const HEROES: Record<string, HeroDef> = {
       healthRegen: 2.3,
       maxMana: 300,
       manaRegen: 3.4,
-      attackDamage: 31,
+      // 34 and 7.3 a level, up from 31 and 5.2. See Bulwark's note: the cuts
+      // landed on the crit and the lifesteal, which are the two stats his
+      // whole kit multiplies, and he lost thirty-one waves to them against
+      // the Oracle's nine.
+      //
+      // His is the larger raise because his is the larger hole, and because
+      // the leak log says his collapse is not a death. He is worn under 30 %,
+      // the bot walks him to the fountain, and all twelve lives go in that
+      // one wave with his health RISING from 23 to 50 % thirty metres away.
+      // What ends the run is clear speed: a wave is cleared in
+      // `waveHealth / heroDps` seconds and walked in a fixed time, so damage
+      // is the stat that keeps him on the junction.
+      //
+      // 8 a level since 2026-12-26. It was 11 for a day, because a careful
+      // player lost with him four times out of five; then the conjured allies
+      // were fixed (their necromancers had been raising enemies) and 11 won
+      // nineteen of twenty-two. See docs/DIFICULTAD.md.
+      attackDamage: 34,
       attackSpeed: 1.2,
       attackRange: 11,
       moveSpeed: 6.9,
       armor: 5,
       critChance: 0.16,
     }),
-    growth: { maxHealth: 54, attackDamage: 5.2, maxMana: 26, armor: 0.7, spellPower: 2.2 },
+    growth: { maxHealth: 54, attackDamage: 8, maxMana: 26, armor: 0.7, spellPower: 2.2 },
     scale: 1,
     ranged: true,
   },
   /**
-   * The healer. Tougher than the Oracle and far less bursty: her spell power
-   * buys life back as often as it spends it, so the longer a fight runs the
-   * more she is worth. Alone she trades slowly and never dies; beside a
-   * teammate she decides how long that teammate can stand in the lane.
+   * The healer, and the only hero whose support comes from inside the fight:
+   * her spells reach (Q at 11 m, W at 14), but her ATTACK is a mace, so the
+   * hand that mends is in contact with what it is mending against. Her spell
+   * power buys life back as often as it spends it, which is what pays for
+   * standing there -- the longer a fight runs the more she is worth.
+   *
+   * Melee on purpose, and not a stat choice: she holds a mace and a shield,
+   * and a hero who swings light across nine metres from a blunt weapon reads
+   * as a bug whatever the numbers say.
    */
   vesper: {
     characterId: 'hero.vesper',
     name: 'Vesper',
     title: 'Custodia del Alba',
     stats: stats({
-      maxHealth: 520,
-      healthRegen: 3.4,
+      // 620 and 9 armour, up from 520 and 6. She had the Oracle's health bar
+      // with a 2.9 m reach, which is the worst of both: a mage's skin on a
+      // hero who has to stand in contact to do anything.
+      //
+      // Measured, the seed she cannot win dies in the *opening* -- wave 8,
+      // unmoved by a 79 % damage increase and a 69 % larger circle, so it was
+      // never her clear. She dips under 30 %, the bot walks her to the
+      // fountain, and the junction is unheld while she is away. Durability is
+      // the lever that window actually responds to.
+      maxHealth: 620,
+      // Frontline regeneration; see the note on Bulwark's. Hers sits a shade
+      // lower because her Q already heals her for 65 % of what it deals.
+      healthRegen: 10,
       maxMana: 460,
       manaRegen: 5.6,
       attackDamage: 22,
       attackSpeed: 0.85,
-      attackRange: 9,
+      // A mace's reach. Bulwark's is 2.6 with a sword; hers is a shade longer
+      // because the weapon is longer, and both sit well under `RANGED_ATTACK`
+      // so neither needs a line of sight checked against the terrain.
+      attackRange: 2.9,
       moveSpeed: 6.3,
-      armor: 6,
+      armor: 9,
       spellPower: 24,
     }),
-    growth: { maxHealth: 58, attackDamage: 2.8, maxMana: 40, spellPower: 6.4, armor: 0.9 },
+    /**
+     * A trade, not a buff: health and armour growth back down to where they
+     * started, spell power up from 6.4 to 8.5.
+     *
+     * The justification is in every run she has ever played -- zero deaths,
+     * across every seed and every version. She is unkillable because her Q
+     * heals her for 65 % of what it deals and her ground mends her while it
+     * burns them, so the durability was budget spent on a problem she does
+     * not have. Raising her health and armour earlier moved nothing at all;
+     * the only changes that ever moved her were the ones that let her kill a
+     * crowd. Spell power is the stat her whole kit is written on -- the
+     * ground, the spear, and the ult -- so it is where the budget belongs.
+     *
+     * 4,3 desde el 26 de diciembre de 2026. Ganaba las veintidós partidas de
+     * veintidós, cogiera las cartas que cogiera, con todo lo de su círculo.
+     */
+    growth: { maxHealth: 58, attackDamage: 2.8, maxMana: 40, spellPower: 4.3, armor: 0.9 },
     scale: 1,
-    ranged: true,
   },
 };

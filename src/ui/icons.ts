@@ -19,6 +19,7 @@ export type IconId =
   | 'frost'
   | 'arrow'
   | 'net'
+  | 'venom'
   | 'arrow-rain'
   | 'wind-step'
   | 'heal'
@@ -33,6 +34,18 @@ export type IconId =
   | 'fist'
   | 'heart'
   | 'eye'
+  // Las cartas del 24-12-2026: una silueta por carta, para no repetir la gota
+  // y la llama en cuatro cartas distintas de la misma mesa.
+  | 'meteor'
+  | 'lance'
+  | 'orbs'
+  | 'flask'
+  | 'skull'
+  | 'disc'
+  | 'star'
+  | 'coin'
+  | 'twin'
+  | 'claws'
   // The money changer in T2. Two silhouettes rather than one shared glyph:
   // the pair sits side by side on the card, and a row that differs from its
   // neighbour only in its label is read as a duplicate.
@@ -65,6 +78,43 @@ const PATHS: Record<IconId, string> = {
   heal: 'M10 2h4v6h6v4h-6v10h-4V12H4V8h6V2Z',
   // Net: a mesh of crossed cords with weighted corners, for the snare trap.
   net: 'M3 3h2.5L12 9.5 18.5 3H21v2.5L14.5 12 21 18.5V21h-2.5L12 14.5 5.5 21H3v-2.5L9.5 12 3 5.5V3Zm9 5.1L8.6 4.7 12 8.1l3.4-3.4L12 8.1Zm0 7.8 3.4 3.4L12 15.9l-3.4 3.4L12 15.9ZM4.2 4.2a1.2 1.2 0 1 0 0 .01ZM19.8 4.2a1.2 1.2 0 1 0 0 .01ZM4.2 19.8a1.2 1.2 0 1 0 0 .01ZM19.8 19.8a1.2 1.2 0 1 0 0 .01Z',
+  // Una gota con dos burbujas dentro. El veneno llevaba la red de Talon.
+  venom:
+    'M12 1.8C9.4 6.3 5.2 10 5.2 14.9a6.8 6.8 0 0 0 13.6 0C18.8 10 14.6 6.3 12 1.8Zm-2 13.1a2 2 0 1 1 0 4 2 2 0 0 1 0-4Zm4.4-3.4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z',
+  // Una bola con su cola: cae hacia abajo a la izquierda.
+  meteor:
+    'M8.5 10a5.8 5.8 0 1 0 5.8 5.8A5.8 5.8 0 0 0 8.5 10ZM13 9.2 21.5 1.5 15.6 11.3a8 8 0 0 0-2.6-2.1Z' +
+    'M9.6 7.6 14.5 2 11.9 8.2a8.6 8.6 0 0 0-2.3-.6ZM16.2 13.2 22 9.6 16.7 15.6a8.4 8.4 0 0 0-.5-2.4Z',
+  // Una lanza de punta ancha y dos esquirlas.
+  lance:
+    'M22 2 19.2 11.4 12.6 4.8ZM14.4 7.8 16.2 9.6 5.6 20.2 3.8 18.4ZM2 22 4.6 15.6 6.6 17.4ZM10.4 22 9.8 17.8 12 15.6ZM2 13.6 6.2 14.2 8.4 12Z',
+  // Tres esferas en su órbita.
+  orbs:
+    'M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm0 1.4a5.6 5.6 0 1 1 0 11.2 5.6 5.6 0 0 1 0-11.2Z' +
+    'M12 1.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4ZM5.9 12.3a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z' +
+    'M18.1 12.3a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z',
+  // Frasco de alquimista con dos burbujas.
+  flask:
+    'M8.5 2h7v2h-1.2v5.2l5.1 8.8a2.7 2.7 0 0 1-2.3 4H6.9a2.7 2.7 0 0 1-2.3-4l5.1-8.8V4H8.5V2Z' +
+    'M10 14.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2ZM14 12.2a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Z',
+  skull:
+    'M12 2a8.5 8.5 0 0 1 8.5 8.5c0 3-1.5 5.2-3.5 6.4V20a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-3.1c-2-1.2-3.5-3.4-3.5-6.4A8.5 8.5 0 0 1 12 2Z' +
+    'M8.6 9a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4ZM15.4 9a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4ZM12 13.8 10.8 16.2h2.4Z',
+  // Disco dentado, con ocho puntas de sol.
+  disc:
+    'M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm0 3.6a3.4 3.4 0 1 1 0 6.8 3.4 3.4 0 0 1 0-6.8Z' +
+    'M12 .8 13.7 4.3h-3.4ZM12 23.2 10.3 19.7h3.4ZM.8 12 4.3 10.3v3.4ZM23.2 12 19.7 13.7v-3.4Z' +
+    'M4 4 7.8 5.4 5.4 7.8ZM20 4 18.6 7.8 16.2 5.4ZM4 20 5.4 16.2 7.8 18.6ZM20 20 16.2 18.6 18.6 16.2Z',
+  // Estrella que cae, con su cola.
+  star:
+    'M9.5 7 11.3 12 16.6 12.2 12.4 15.5 13.9 20.6 9.5 17.6 5.1 20.6 6.6 15.5 2.4 12.2 7.7 12ZM12.6 8.4 20.5 1.2 14.8 10.2ZM17.2 11.2 22.6 6.4 18.2 13.2Z',
+  coin:
+    'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2.2a7.8 7.8 0 1 1 0 15.6 7.8 7.8 0 0 1 0-15.6Z' +
+    'M12 6c.6 3.6 2 5.4 5.4 6-3.4.6-4.8 2.4-5.4 6-.6-3.6-2-5.4-5.4-6 3.4-.6 4.8-2.4 5.4-6Z',
+  // Dos tajos iguales, uno detrás del otro.
+  twin: 'M17.5 1.5C16 8 11.5 13.5 3 17.5c5.5-5 10-10 14.5-16ZM21.5 6.5C20 13 15.5 18.5 7 22.5c5.5-5 10-10 14.5-16Z',
+  claws:
+    'M9.6 2C10 9.6 7.6 16.8 2 22 4.8 15.6 5.6 8.6 9.6 2ZM15.8 2c.4 7.6-2 14.8-7.6 20 2.8-6.4 3.6-13.4 7.6-20ZM22 2c.4 7.6-2 14.8-7.6 20C17.2 15.6 18 8.6 22 2Z',
   // Three arrows falling: the ultimate's rain.
   'arrow-rain': 'M5 2h2v12.2l2.3-2.3 1.4 1.4L6 18 1.3 13.3l1.4-1.4L5 14.2V2Zm6 4h2v8.2l2.3-2.3 1.4 1.4L12 18l-4.7-4.7 1.4-1.4L11 14.2V6Zm6-4h2v12.2l2.3-2.3 1.4 1.4L18 18l-4.7-4.7 1.4-1.4L17 14.2V2Z',
   // A boot trailing speed lines: the sidestep.
@@ -223,6 +273,22 @@ export function heroPortrait(heroId: string | undefined): string | null {
   if (!PAINTED || !heroId || !PORTRAIT_ART.has(heroId)) return null;
   return `/portraits/portrait_${heroId}.png`;
 }
+
+/**
+ * The whole figure, for the hero card.
+ *
+ * A separate plate rather than a different crop of the bust: the card shows a
+ * standing hero with his weapon, and there is no crop of a head-and-shoulders
+ * render that contains a pair of boots. The HUD keeps the bust, because at the
+ * size of that slot a full figure is a smudge.
+ */
+export function heroPortraitFull(heroId: string | undefined): string | null {
+  if (!PAINTED || !heroId || !PORTRAIT_FULL.has(heroId)) return null;
+  return `/portraits/fullbody_${heroId}.png`;
+}
+
+/** Read off `public/portraits` when this was wired, like the set above. */
+const PORTRAIT_FULL: ReadonlySet<string> = new Set(['bulwark', 'oracle', 'talon', 'vesper']);
 
 /**
  * Procedural hero crest for the portrait slot.

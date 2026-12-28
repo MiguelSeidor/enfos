@@ -67,6 +67,11 @@ export interface DamageRequest {
   crit?: boolean;
   /** Skips armor and resistances; use sparingly. */
   trueDamage?: boolean;
+  /**
+   * Puntos que entran por debajo de la armadura: se suman al golpe ya reducido
+   * y un crítico no los toca. Sigue siendo un golpe solo, con un solo número.
+   */
+  beneath?: number;
   abilityId?: DefId;
 }
 
@@ -161,9 +166,18 @@ export const EconomyKey = serviceKey<EconomyService>('economy');
 export interface RenderService {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
-  /** Quality tier drives shadow resolution, particle budget and post-FX chain. */
-  setQuality(tier: 'low' | 'medium' | 'high' | 'ultra'): void;
+  /**
+   * Quality tier drives shadow resolution, particle budget and post-FX chain.
+   * With `automatic` it is a ceiling the renderer may run under while the frame
+   * cannot keep up; without it, it is what gets drawn whatever it costs.
+   */
+  setQuality(tier: 'low' | 'medium' | 'high' | 'ultra', automatic: boolean): void;
+  /** What is being drawn right now. */
   readonly quality: 'low' | 'medium' | 'high' | 'ultra';
+  /** What the player picked. */
+  readonly requestedQuality: 'low' | 'medium' | 'high' | 'ultra';
+  /** Share of the resolution in use; below 1 only when `low` was not enough. */
+  readonly renderScale: number;
   resize(width: number, height: number): void;
   render(alpha: number, dt: number): void;
   /** Screen-space position of a world point, for UI anchoring. */

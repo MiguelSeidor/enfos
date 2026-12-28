@@ -28,21 +28,49 @@ import { playback } from '@/core/playback';
 import { SOUNDS, type SoundDef, type SoundId } from './sounds';
 import { impulseResponse, rand, SynthEngine, Voice } from './synth';
 import { MusicPlayer, type Mood } from './music';
+import { FINAL_WAVE_FROM } from '@/gameplay/defs';
 
 /** Above this many live voices, non-priority sounds are dropped. */
 const MAX_VOICES = 42;
 
-/** Which death each creature makes. Anything unlisted uses `death.small`. */
+/**
+ * Cansancio: un sonido que no para de repetirse se va apartando.
+ *
+ * Seis golpes por segundo durante un minuto son trescientas veces el mismo
+ * golpe. Los primeros cuatro suenan enteros; a partir de ahí cada repetición
+ * baja un poco, hasta la mitad, y con un par de segundos de descanso vuelve a
+ * sonar entero. Los avisos y las habilidades no se cansan nunca.
+ */
+const TIRE_AFTER = 4;
+const TIRE_REST = 1.3;
+const TIRE_FLOOR = 0.5;
+
+/**
+ * Which death each creature makes. Anything unlisted uses `death.small`.
+ *
+ * Re-sorted when the art changed under it. Half this roster is literally made
+ * of bone now and was still dying with a soft flesh sound, which is the kind
+ * of mismatch nobody can name and everybody hears: `death.bones` is the clatter
+ * of a body that has no flesh to absorb the fall.
+ */
 const DEATH_BY_DEF: Record<string, SoundId> = {
+  // Bone.
+  cleaver: 'death.bones',
+  spinebolt: 'death.bones',
+  necromancer: 'death.bones',
+  ossuary: 'death.bones',
+  skeleton: 'death.bones',
+  // Small and quick.
   duskrunner: 'death.light',
   prowler: 'death.light',
-  spinebolt: 'death.small',
+  corvus: 'death.light',
   hexwright: 'death.small',
-  necromancer: 'death.small',
-  cleaver: 'death.small',
+  // Heavy enough that the ground hears it. The 4-GTN is a machine and has no
+  // sound of its own in `sounds.ts`; the heavy death is the closest thing to a
+  // collapse and is what it gets until one is built.
   bastion: 'death.heavy',
   breaker: 'death.heavy',
-  skeleton: 'death.bones',
+  automaton: 'death.heavy',
   wraith: 'death.wraith',
   marrowTitan: 'death.titan',
 };
@@ -99,6 +127,8 @@ export class AudioModule implements GameModule {
   private silenced = false;
   private nextBirdAt = 0;
   private readonly lastPlayed = new Map<SoundId, number>();
+  /** Cuánto se ha repetido cada sonido últimamente; ver `TIRE_AFTER`. */
+  private readonly worn = new Map<SoundId, number>();
   private readonly offs: (() => void)[] = [];
   private readonly screen = { x: 0, y: 0 };
 
@@ -114,6 +144,7 @@ export class AudioModule implements GameModule {
     // (tab switch, device change) and the next gesture should bring it back.
     window.addEventListener('pointerdown', this.unlock, true);
     window.addEventListener('keydown', this.unlock, true);
+    document.addEventListener('click', this.onClick, true);
     this.listen();
   }
 
@@ -156,6 +187,7 @@ export class AudioModule implements GameModule {
     window.clearInterval(this.musicTimer);
     window.removeEventListener('pointerdown', this.unlock, true);
     window.removeEventListener('keydown', this.unlock, true);
+    document.removeEventListener('click', this.onClick, true);
     for (const off of this.offs) off();
     void this.graph?.ac.close();
     this.graph = null;
@@ -228,6 +260,13 @@ export class AudioModule implements GameModule {
       pan = s.pan;
     }
 
+    if (!def.priority && def.bus === 'sfx') {
+      const rested = last === undefined ? 0 : Math.exp(-(now - last) / TIRE_REST);
+      const worn = (this.worn.get(id) ?? 0) * rested + 1;
+      this.worn.set(id, worn);
+      if (worn > TIRE_AFTER) gain *= Math.max(TIRE_FLOOR, 1 - 0.09 * (worn - TIRE_AFTER));
+    }
+
     this.lastPlayed.set(id, now);
     this.stats.played++;
     this.stats.last = id;
@@ -242,6 +281,13 @@ export class AudioModule implements GameModule {
     if (!this.graph) this.build();
     const g = this.graph;
     if (g && g.ac.state === 'suspended') void g.ac.resume();
+  };
+
+  /** Todo botón suena al pulsarlo. Las cartas tienen su propio sonido. */
+  private readonly onClick = (event: MouseEvent): void => {
+    const button = (event.target as Element | null)?.closest?.('button');
+    if (!button || button.disabled) return;
+    this.play(button.classList.contains('draft-card') ? 'ui.cardTaken' : 'ui.click');
   };
 
   private build(): void {
@@ -449,7 +495,19 @@ export class AudioModule implements GameModule {
       if (e.id === this.opts.playerHeroId()) this.play('hero.revive');
     });
 
-    on('wave:announce', (e) => this.play(e.isBoss || e.sudden ? 'wave.bossHorn' : 'wave.horn'));
+    // La oleada que abre el tramo final suena una vez y suena a otra cosa:
+    // trompetas. De la 51 en adelante vuelve el cuerno de siempre --- lo que
+    // marca el tramo entero es el rojo del recuadro de oleadas, no un anuncio
+    // repetido que a la tercera vez ya no anuncia nada.
+    on('wave:announce', (e) =>
+      this.play(
+        e.wave === FINAL_WAVE_FROM
+          ? 'wave.finalHorn'
+          : e.isBoss || e.sudden
+            ? 'wave.bossHorn'
+            : 'wave.horn',
+      ),
+    );
     on('wave:clear', (e) => {
       // Each team hears its own side being cleared, not the rival's.
       if (e.team === this.opts.localTeam()) this.play('wave.clear');
@@ -482,6 +540,10 @@ export class AudioModule implements GameModule {
 
     on('match:end', (e) => {
       if (e.winner !== null && e.winner === this.opts.localTeam()) this.play('match.victory');
+    });
+
+    on('ui:notify', (e) => {
+      if (e.refused && e.heroId === this.opts.playerHeroId()) this.play('ui.denied');
     });
 
     // The generic request channel, for systems that want a sound by name.

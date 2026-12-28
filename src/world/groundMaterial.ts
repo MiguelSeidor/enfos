@@ -2,29 +2,114 @@
  * Ground and cliff surface shading. Owner: TERRAIN agent.
  *
  * Two materials, both built on `MeshStandardMaterial` + `onBeforeCompile` so we
- * keep three's shadows, IBL, fog and the composer's tone mapping:
+ * keep three's shadows, IBL, fog and the composer's tone mapping.
  *
- *  - GROUND: four layers (grass / dirt / rock / worn path) blended by a baked
- *    control map, world-space projected so tiling never follows the mesh, with
- *    a high-frequency detail layer that fades in under the hero camera and a
- *    macro tint map that breaks up repetition and de-clones the two halves.
- *  - CLIFF: single rock layer with true triplanar projection plus a grass cap
- *    on upward faces, so a vertical face never shows stretched texels.
+ * ## Why this is flat colour and not textures
  *
- * If the MATERIALS agent publishes a splat/triplanar API these two builders are
- * the only things that need to change; nothing else in `world/` knows how the
- * ground is shaded.
+ * The props, the heroes and the creeps all come from KayKit packs: one atlas of
+ * flat hand-painted colour, no normal maps, all form carried by geometry. A
+ * photographic splat terrain underneath that reads as two different games
+ * stacked on each other — the ground has surface detail the things standing on
+ * it do not.
+ *
+ * So both materials here shade from a palette lifted out of `dungeon_texture.png`
+ * (sampled at the pack's own UVs — see the table by `PALETTE`) and carry no
+ * albedo or normal maps at all. What replaces texture detail:
+ *
+ *  - GROUND: four palette colours blended by the baked control map with a
+ *    near-winner-takes-all pick, then value-quantised on a 2 m world grid so
+ *    the heightfield reads as laid modular tiles the way the pack's floors do.
+ *  - CLIFF: one stone colour value-quantised on a running-bond brick grid with
+ *    mortar lines, plus a vegetation cap on upward faces.
+ *
+ * Both keep the terrain AO attribute and the wet-shore darkening. Neither calls
+ * `materials.textures()` any more, so the six 512² procedural ground bakes
+ * never run.
  */
 
 import * as THREE from 'three';
-import { materials } from '@/art/materials';
-import { MAP_HALF, MAP_SIZE, WATER_LEVEL } from './layout';
+import { packColour } from '@/art/kaykit';
+import { RELIEF_GLSL, reliefUniforms } from '@/art/relief';
+import { WATER_GLSL, waterUniforms } from '@/art/waterMap';
+import { fx } from '@/render/fx';
+import { MAP_HALF, MAP_SIZE, WATER_SURFACE } from './layout';
 import { splatAt, type TerrainFieldData } from './field';
 
 const CONTROL_RES = 640;
 const TINT_RES = 256;
 
-/** Shared GLSL: cheap value noise used to break up splat edges and tiling. */
+/**
+ * The pack's own colours, sampled from `dungeon_texture.png` at the UVs of the
+ * assets named — every value below is a pixel KayKit painted, not a guess:
+ *
+ *   grass  #339c8d  floor_dirt_small_weeds, floor_tile_small_weeds_A (the
+ *                   vegetation teal; the pack has no yellow-green anywhere)
+ *   dirt   #8e857d  floor_dirt_large, floor_tile_large (one warm grey-tan
+ *                   serves both dirt and cut stone in the pack)
+ *   rock   #5d5048  floor_tile_large_rocks, the dark rubble band
+ *   path   #8f999f  pillar_decorated, the cool blue-grey dressed stone
+ *   cliff  #848e94  wall_* body, with #4c5256 as its shadow step
+ *
+ * `path` is deliberately the cool stone rather than the warm `floor_tile`
+ * grey, which in the pack is all but identical to dirt. The lane has to read
+ * as a lane from RTS height, and hue separation is the only thing that does
+ * that once the surface detail is gone.
+ */
+const PALETTE = {
+  // Vegetation: a muted base with a toned-down teal as the accent on top.
+  // Dropped in straight, #339c8d over a whole field reads as a swimming pool —
+  // in the pack it only ever appears as weed patches a tile or two across. Both
+  // are also biased warmer than the pixels they came from, because the fill is
+  // a blue-grey sky at 0x9aa8ba and the rim is 0xa8c2ea: anything neutral-teal
+  // under those two lands on mint.
+  grass: 0x44654f,
+  grassWeed: 0x3c8f6a,
+  // Darkened hard from the pack's #8e857d / #8f999f. Those are floor tiles lit
+  // by a dungeon's torches; out under a key at 8.2 the lane rendered as a strip
+  // of white paper and the basin as bare sand. Both also pulled away from the
+  // key's own 0xffcb92, which was turning any warm neutral to terracotta.
+  dirt: 0x6e665c,
+  rock: 0x554a43,
+  path: 0x6b7276,
+  // Pulled toward its own luminance for the same reason the vegetation is
+  // warmed: against the blue rim the pack's cool wall grey read as sky blue.
+  cliff: 0x8a8d90,
+  cliffDark: 0x51534f,
+} as const;
+
+/**
+ * Metres per quantised colour tile on the ground.
+ *
+ * 4 m on purpose: it is the terrain's own `CELL`, so the colour grid lands on
+ * the terrace grid instead of cutting across it. At 2 m the tiles were a few
+ * pixels across at overview distance and the whole map read as confetti.
+ */
+const TILE = 4.0;
+
+/** Brick size on cliff faces, metres: run × course. */
+const BRICK = new THREE.Vector2(1.7, 0.85);
+
+/**
+ * Facet size, metres.
+ *
+ * The pack's own surfaces have no bump at all — every bit of form in a KayKit
+ * model is in the mesh, which is why they read as hand-made rather than as a
+ * photograph. The terrain cannot follow that literally: it is a heightfield of
+ * roughly 1 m triangles over 240 m, and an artist's chisel does not scale.
+ *
+ * So the chisel is faked where it is cheapest to fake: the normal is tilted by
+ * a constant amount per cell of this size, which makes the key light catch
+ * each cell a shade differently. That is the same cue a faceted low-poly model
+ * gives, and it is what the first version of this material was missing — flat
+ * colour on a flat normal is a sheet of paper, however well the colour is
+ * chosen.
+ *
+ * 1.7 m: a little under two of the terrain's own 1 m triangles, so the facets
+ * do not line up with the mesh and give away the trick.
+ */
+const FACET = 1.7;
+
+/** Shared GLSL: cheap value noise, for splat edges and the vegetation cap. */
 const NOISE_GLSL = /* glsl */ `
 float wHash21(vec2 p){
   p = fract(p * vec2(127.1, 311.7));
@@ -43,6 +128,16 @@ float wNoise(vec2 p){
 }
 float wFbm(vec2 p){
   return wNoise(p) * 0.6 + wNoise(p * 2.13 + 7.3) * 0.3 + wNoise(p * 4.7 + 1.9) * 0.1;
+}
+/**
+ * Three discrete value steps from a hash: 0.0, 0.5, 1.0.
+ *
+ * The whole point of the style. A continuous hash is noise; three steps is a
+ * painter picking from a three-tone ramp, which is what the pack's textures
+ * are.
+ */
+float wStep3(float h){
+  return floor(h * 3.0) * 0.5;
 }
 `;
 
@@ -65,6 +160,18 @@ function injectVaryings(shader: THREE.WebGLProgramParametersWithUniforms): void 
     .replace('#include <common>', `#include <common>\n${VERTEX_HEAD}`)
     .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERTEX_BODY}`);
 }
+
+/**
+ * Terrain AO, shared by both materials.
+ *
+ * Replaces three's `aomap_fragment`, which wants a UV-mapped texture; ours is
+ * a baked per-vertex attribute from the heightfield.
+ */
+const AO_GLSL = /* glsl */ `
+float ao_ = clamp(vTerrainAo, 0.0, 1.0);
+reflectedLight.indirectDiffuse *= ao_;
+reflectedLight.indirectSpecular *= mix(1.0, ao_, 0.6);
+`;
 
 export interface GroundMaterialResult {
   material: THREE.MeshStandardMaterial;
@@ -126,6 +233,10 @@ function bakeControlMap(field: TerrainFieldData): THREE.DataTexture {
  * Macro tint. Deliberately NOT mirrored: the geometry has to be symmetric for
  * fairness, but colour does not, and an unmirrored tint is what stops the two
  * halves of the arena from reading as a copy-paste.
+ *
+ * Applied far more gently than it was over the photographic layers — a flat
+ * palette has no speckle to hide a wash in, so anything stronger shows up as
+ * a stain rather than as variation.
  */
 function bakeTintMap(seed: number): THREE.DataTexture {
   const size = TINT_RES;
@@ -178,16 +289,14 @@ export function createGroundMaterial(
   field: TerrainFieldData,
   seed: number,
 ): GroundMaterialResult {
-  const grass = materials.textures('ground.grass');
-  const dirt = materials.textures('ground.dirt');
-  const rock = materials.textures('ground.rock');
-  const path = materials.textures('ground.path');
   const control = bakeControlMap(field);
   const tint = bakeTintMap(seed);
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 1,
+    // Matches what the baked props carry, so ground and the things standing on
+    // it take the key light the same way.
+    roughness: 0.85,
     metalness: 0,
   });
   material.name = 'terrain.ground';
@@ -197,38 +306,41 @@ export function createGroundMaterial(
 
     shader.uniforms.uControl = { value: control };
     shader.uniforms.uTint = { value: tint };
-    shader.uniforms.uAlb0 = { value: grass.albedo };
-    shader.uniforms.uAlb1 = { value: dirt.albedo };
-    shader.uniforms.uAlb2 = { value: rock.albedo };
-    shader.uniforms.uAlb3 = { value: path.albedo };
-    shader.uniforms.uNrm0 = { value: grass.normal };
-    shader.uniforms.uNrm1 = { value: dirt.normal };
-    shader.uniforms.uNrm2 = { value: rock.normal };
-    shader.uniforms.uNrm3 = { value: path.normal };
-    // World units per texture tile, per layer.
-    // World metres per texture tile, per layer: grass / dirt / rock / path.
+    shader.uniforms.uGrass = { value: packColour(PALETTE.grass) };
+    shader.uniforms.uGrassWeed = { value: packColour(PALETTE.grassWeed) };
+    shader.uniforms.uDirt = { value: packColour(PALETTE.dirt) };
+    shader.uniforms.uRock = { value: packColour(PALETTE.rock) };
+    shader.uniforms.uPath = { value: packColour(PALETTE.path) };
+    shader.uniforms.uTile = { value: TILE };
+    // Per-layer tile amplitude: grass / dirt / rock / path. Tiles are meant to
+    // be noticed on the floor you are standing on, not to be the first thing
+    // you see about the map — which is what the distance fade below is for,
+    // and why these can be this strong.
+    // How far a tile's value may step from its neighbours, per layer: grass,
+    // dirt, rock, path.
     //
-    // Grass, dirt and rock roughly halved from 9 / 12.5 / 15. Their recipes
-    // carry real structure — three scales of grass tuft, gravel, strata — and
-    // at the old tiling none of it survived: a 45 cm tuft is a twentieth of a
-    // 9 m tile, which from the RTS camera is about three screen pixels. What
-    // reached the eye was the low-frequency value drift underneath and nothing
-    // else, which is exactly the flat green mottle the ground read as. The path
-    // keeps its 8.5 because its features are 1.4 m slabs and already resolve.
-    shader.uniforms.uLayerScale = { value: new THREE.Vector4(4.5, 6.5, 9.0, 8.5) };
-    shader.uniforms.uLayerRough = { value: new THREE.Vector4(0.95, 0.98, 0.8, 0.92) };
-    // The four source textures are all mid-tone browns straight from the
-    // library. Separating them in hue and value is what makes the lane read as
-    // a lane from RTS height instead of dissolving into the dirt around it.
-    shader.uniforms.uTint0 = { value: new THREE.Color(0.86, 1.0, 0.74) };
-    shader.uniforms.uTint1 = { value: new THREE.Color(0.9, 0.84, 0.72) };
-    shader.uniforms.uTint2 = { value: new THREE.Color(1.06, 1.0, 0.9) };
-    // Cooled from (1.06, 1.0, 0.88). That warm cast suited the old compacted
-    // dirt trail; over the paved recipe it turned grey granite into sandstone
-    // and the road blended back into the ground it is meant to stand out from.
-    shader.uniforms.uTint3 = { value: new THREE.Color(0.95, 0.95, 0.97) };
-    shader.uniforms.uDetailScale = { value: 0.62 };
-    shader.uniforms.uWaterLevel = { value: WATER_LEVEL };
+    // Roughly doubled on dirt and path from the first pass. Those two are what
+    // the lane and the basin are made of -- the biggest unbroken areas on the
+    // map, and the ones the camera spends the match looking at -- and at three
+    // and seven hundredths the step was under the threshold where a value
+    // difference reads as a different tile at all. Grass stays low: a meadow
+    // is not laid, and a quantised meadow is a chessboard.
+    shader.uniforms.uTileAmp = { value: new THREE.Vector4(0.05, 0.115, 0.1, 0.12) };
+    // Matte, all of it. The first pass gave the lane 0.76 to suggest polished
+    // flagstone, and under a key at 8.2 the GGX lobe that opens up at that
+    // roughness put a sheen over the whole road: the paving read as wet paper
+    // whatever its albedo was. The pack is flat-shaded hand-painted colour and
+    // has no gloss anywhere.
+    shader.uniforms.uLayerRough = { value: new THREE.Vector4(0.93, 0.92, 0.9, 0.91) };
+    shader.uniforms.uFacet = { value: FACET };
+    // How hard the facets tilt, per layer: grass, dirt, rock, path.
+    //
+    // Grass and rock are broken ground and take the most. The path is the one
+    // surface that was LAID, and a laid floor that undulates reads as subsidence
+    // rather than as texture, so it gets a third of what the grass does.
+    shader.uniforms.uFacetAmp = { value: new THREE.Vector4(0.30, 0.22, 0.34, 0.10) };
+    shader.uniforms.uWaterLevel = { value: WATER_SURFACE };
+    Object.assign(shader.uniforms, reliefUniforms(fx.relief), waterUniforms(fx));
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -237,17 +349,20 @@ export function createGroundMaterial(
         varying vec3 vWorldPos;
         varying vec3 vWorldNrm;
         varying float vTerrainAo;
+        ${RELIEF_GLSL}
+        ${WATER_GLSL}
         uniform sampler2D uControl;
         uniform sampler2D uTint;
-        uniform sampler2D uAlb0; uniform sampler2D uAlb1; uniform sampler2D uAlb2; uniform sampler2D uAlb3;
-        uniform sampler2D uNrm0; uniform sampler2D uNrm1; uniform sampler2D uNrm2; uniform sampler2D uNrm3;
-        uniform vec4 uLayerScale;
+        uniform vec3 uGrass; uniform vec3 uGrassWeed;
+        uniform vec3 uDirt; uniform vec3 uRock; uniform vec3 uPath;
+        uniform float uTile;
+        uniform vec4 uTileAmp;
         uniform vec4 uLayerRough;
-        uniform vec3 uTint0; uniform vec3 uTint1; uniform vec3 uTint2; uniform vec3 uTint3;
-        uniform float uDetailScale;
+        uniform float uFacet;
+        uniform vec4 uFacetAmp;
         uniform float uWaterLevel;
         ${NOISE_GLSL}
-        vec3 gAlbedo; vec3 gNrmTS; float gRough;
+        float gRough;
         `,
       )
       .replace(
@@ -261,84 +376,186 @@ export function createGroundMaterial(
         vec2 np_ = vWorldPos.xz * 0.42;
         vec4 n4_ = vec4(wNoise(np_), wNoise(np_ * 1.9 + 13.7),
                         wNoise(np_ * 0.7 + 41.2), wNoise(np_ * 2.6 + 5.4));
-        vec4 w_ = max(ctrl_ + (n4_ - 0.5) * 0.42, 0.0);
+        vec4 w_ = max(ctrl_ + (n4_ - 0.5) * 0.34, 0.0);
+        // Fourth power, where the textured version used the square. The pack
+        // never gradients one material into another, so the pick wants to be
+        // near winner-takes-all. It stays a mix, which is what keeps the edge
+        // antialiased instead of crawling as the camera moves.
+        w_ *= w_;
         w_ *= w_;
         w_ /= (w_.x + w_.y + w_.z + w_.w + 1e-4);
 
-        vec2 p0_ = vWorldPos.xz / uLayerScale.x;
-        vec2 p1_ = vWorldPos.xz / uLayerScale.y;
-        vec2 p2_ = vWorldPos.xz / uLayerScale.z;
-        vec2 p3_ = vWorldPos.xz / uLayerScale.w;
+        // Modular-tile read. The pack's floors are discrete tiles, each flat;
+        // quantising on a world-space grid gives the heightfield that same
+        // look without adding a single vertex. Three steps, not a gradient —
+        // see wStep3.
+        //
+        // Faded out with distance, exactly as the old photographic detail
+        // octave was. A tile is a floor you walk on; at overview height it is
+        // a few pixels across and quantised value there is just noise.
+        //
+        // 85..190 m, not the 42..110 this started at. That range was chosen
+        // against a close shot and it put the fade in the middle of where the
+        // game is actually played: an RTS camera at a normal working zoom sits
+        // 60..90 m from the ground it is looking at, so every bit of surface
+        // detail was already half gone by the time anyone saw it, and the lane
+        // came back as a sheet of blank paper. 190 m is past the far edge of
+        // the map from the overview, which is the only place the confetti
+        // this fade exists to prevent ever appeared.
+        float camD_ = distance(cameraPosition, vWorldPos);
+        float tileFade_ = 1.0 - smoothstep(85.0, 190.0, camD_);
+        vec2 tileId_ = floor(vWorldPos.xz / uTile);
+        float step3_ = wStep3(wHash21(tileId_ + 0.5));
 
-        gAlbedo = texture2D(uAlb0, p0_).rgb * uTint0 * w_.x
-                + texture2D(uAlb1, p1_).rgb * uTint1 * w_.y
-                + texture2D(uAlb2, p2_).rgb * uTint2 * w_.z
-                + texture2D(uAlb3, p3_).rgb * uTint3 * w_.w;
+        // Weed. Rare and grouped rather than one tile in three salted evenly:
+        // a coarse noise field decides where weed is allowed at all, and only
+        // the top step inside it actually gets any.
+        float weedZone_ = smoothstep(0.52, 0.72, wFbm(vWorldPos.xz * 0.035));
+        // It grows in clumps: by the tile, a meadow was a chessboard.
+        float clump_ = smoothstep(0.55, 0.74, wNoise(vWorldPos.xz / uTile * 1.3 + (n4_.xy - 0.5) * 0.9)
+          + (n4_.w - 0.5) * 0.12) * 0.45;
+        float weed_ = clump_ * weedZone_ * tileFade_;
+        vec3 grass_ = mix(uGrass, uGrassWeed, weed_);
+        vec3 albedo_ = grass_ * w_.x + uDirt * w_.y + uRock * w_.z + uPath * w_.w;
 
-        gNrmTS = (texture2D(uNrm0, p0_).xyz * 2.0 - 1.0) * w_.x
-               + (texture2D(uNrm1, p1_).xyz * 2.0 - 1.0) * w_.y
-               + (texture2D(uNrm2, p2_).xyz * 2.0 - 1.0) * w_.z
-               + (texture2D(uNrm3, p3_).xyz * 2.0 - 1.0) * w_.w;
+        float amp_ = dot(w_, uTileAmp) * tileFade_;
+        float tv_ = 1.0 + (step3_ - 0.5) * 2.0 * amp_;
+
+        // A second grid six tiles across, so tiles gather into patches instead
+        // of salting evenly over the whole map.
+        //
+        // NOT faded, unlike the tiles it groups. A 24 m patch is a hundred
+        // pixels wide even from the overview, which is a shape and not
+        // confetti — it is the only thing in this material that keeps a big
+        // flat field from reading as one colour at full zoom out.
+        float patch_ = wHash21(floor(vWorldPos.xz / (uTile * 6.0)) + 17.3);
+        tv_ *= 1.0 + (patch_ - 0.5) * 0.13;
+        albedo_ *= tv_;
+
+        // The joint between tiles. This is what makes the grid read as a floor
+        // that was laid rather than as a checkerboard: the pack's own tiles are
+        // separated by modelled bevels, and a value step with no seam between
+        // the steps has no reason to be there. Weighted away from grass — a
+        // meadow has no grout — and gone by 38 m, where the line is sub-pixel.
+        float joint_ = 1.0;
+        if (tileFade_ > 0.001) {
+          vec2 tf_ = fract(vWorldPos.xz / uTile);
+          float d_ = min(min(tf_.x, 1.0 - tf_.x), min(tf_.y, 1.0 - tf_.y));
+          // Out to 95 m rather than 38, for the same reason the tile fade
+          // moved: the joint is the line that turns a value step into a laid
+          // floor, and at 38 m it was gone before the working camera ever got
+          // to see it.
+          float laid_ = (1.0 - w_.x) * (1.0 - smoothstep(42.0, 95.0, camD_));
+          joint_ = mix(1.0, mix(0.80, 1.0, smoothstep(0.0, 0.03, d_)), laid_);
+        }
+        albedo_ *= joint_;
+
+        // Tooth. A fine, almost-but-not-quite-invisible grain, so a surface
+        // seen from two metres away has something in it at the scale the eye
+        // is actually looking at. Four per cent either way: any more and flat
+        // colour turns into television static, which is the opposite of the
+        // look. Gone by 26 m, where it would only shimmer.
+        float grainFade_ = 1.0 - smoothstep(9.0, 26.0, camD_);
+        albedo_ *= 1.0 + (wNoise(vWorldPos.xz * 2.9) - 0.5) * 0.085 * grainFade_;
+
+        // The facet field. Three discrete steps per cell, so the gradient to
+        // its neighbours is also discrete: the tilt is constant across a cell
+        // and changes in one jump at its edge, which is what a facet is.
+        // Same correction as the tile fade: 34..92 m put the facets out of
+        // reach of the working camera, and the facets are what give the key
+        // light something to catch.
+        float facetFade_ = 1.0 - smoothstep(72.0, 168.0, camD_);
+        // Turned 31 degrees off the world axes. Square on, the facet grid, the
+        // 4 m tile grid and the terrain's own triangles all line up, and the
+        // ground reads as a chessboard -- which is exactly what it did at
+        // close range before this rotation.
+        const mat2 kFacetRot = mat2(0.857, 0.515, -0.515, 0.857);
+        vec2 fcell_ = floor((kFacetRot * vWorldPos.xz) / uFacet);
+        float fh_ = wStep3(wHash21(fcell_ + 2.37));
+        vec2 facetTilt_ = (kFacetRot * vec2(
+          wStep3(wHash21(fcell_ + vec2(1.0, 0.0) + 2.37)) - fh_,
+          wStep3(wHash21(fcell_ + vec2(0.0, 1.0) + 2.37)) - fh_
+        )) * dot(w_.zw, uFacetAmp.zw) * facetFade_;
+        // Only stone has faces. Grass and earth take the same amount of lean in
+        // slow swells instead, out of noise already paid for by the splat edges.
+        facetTilt_ += (n4_.yw - 0.5) * dot(w_.xy, uFacetAmp.xy) * facetFade_;
+        // The facets tint NOTHING. Tinting them as well as tilting them was
+        // the first attempt, and it doubled the step: every cell came out a
+        // flat square of its own colour and the ground was a tiled floor. A
+        // facet is something the light finds, not something that is painted.
+
+        // What carries the map at overview height, once the tiles and the
+        // facets have gone: a very low frequency wash, so a 240 m field of one
+        // flat colour still has somewhere lighter and somewhere darker.
+        albedo_ *= 0.86 + wFbm(vWorldPos.xz * 0.017) * 0.29;
+
+        // Unmirrored macro tint, so the two halves of the arena never read as
+        // a copy. Far gentler than over the photographic layers: flat colour
+        // has no speckle for a wash to hide in.
+        vec4 tint_ = texture2D(uTint, mapUv_);
+        albedo_ *= vec3(0.955) + tint_.rgb * 0.09;
 
         gRough = dot(w_, uLayerRough);
 
-        // Close-range detail: a second, much higher frequency octave that
-        // fades out before it can alias at RTS distance.
-        float camD_ = distance(cameraPosition, vWorldPos);
-        float det_ = 1.0 - smoothstep(16.0, 46.0, camD_);
-        if (det_ > 0.001) {
-          vec2 dp_ = vWorldPos.xz / uDetailScale;
-          vec3 dCol_ = texture2D(uAlb1, dp_).rgb;
-          vec3 dNrm_ = texture2D(uNrm2, dp_ * 0.5).xyz * 2.0 - 1.0;
-          float dLum_ = dot(dCol_, vec3(0.33));
-          gAlbedo *= 1.0 + (dLum_ - 0.42) * 1.05 * det_;
-          gNrmTS.xy += dNrm_.xy * 0.85 * det_;
-          gRough *= 1.0 - 0.12 * det_ * (dLum_ - 0.5);
+        // Relief. The facets above are one tilt per 1.7 m; this is what is in
+        // between: chisel marks on the stone, clods in the earth, and the
+        // rounded edge of every slab. All of it only leans the normal, so the
+        // light finds it and the painted colour stays flat.
+        vec2 lean_ = facetTilt_ * (1.0 - uRelief);
+        if (uRelief > 0.0) {
+          vec4 turf_ = reliefAt(uTurfRelief, vWorldPos.xz, 3.4);
+          vec4 earth_ = reliefAt(uEarthRelief, vWorldPos.xz, 4.6);
+          vec4 stone_ = reliefAt(uStoneRelief, vWorldPos.xz, 4.1);
+          // The road was laid and walked on: the same stone, worn nearly flat.
+          lean_ += (turf_.xy * w_.x * 0.8 + earth_.xy * w_.y * 0.9
+            + stone_.xy * (w_.z * 1.0 + w_.w * 0.4)) * uRelief;
+          albedo_ *= 1.0 + (turf_.z * w_.x * 0.5 + earth_.z * w_.y * 0.32
+            + stone_.z * (w_.z * 0.4 + w_.w * 0.22)) * uRelief;
+          gRough = clamp(gRough + (turf_.w * w_.x * 0.2 + earth_.w * w_.y * 0.24
+            + stone_.w * (w_.z + w_.w) * 0.34) * uRelief, 0.42, 1.0);
+
+          // Each slab sits a hair out of level and its edge is worn round.
+          // Distances are to the nearest edge, so the lean always points out.
+          float slab_ = (1.0 - w_.x) * (1.0 - smoothstep(60.0, 120.0, camD_)) * uRelief;
+          vec2 at_ = fract(vWorldPos.xz / uTile) - 0.5;
+          vec2 worn_ = sign(at_) * (1.0 - smoothstep(0.0, 0.04, 0.5 - abs(at_)));
+          vec2 level_ = vec2(wHash21(tileId_ + 5.1), wHash21(tileId_ + 9.7)) - 0.5;
+          lean_ += (worn_ * 0.5 + level_ * 0.1) * slab_;
         }
 
-        // Macro variation: unmirrored tint plus a very low frequency wash, so
-        // no two areas of the map read as the same texture.
-        vec4 tint_ = texture2D(uTint, mapUv_);
-        gAlbedo *= vec3(0.72) + tint_.rgb * 0.62;
-        float macro_ = wFbm(vWorldPos.xz * 0.017);
-        gAlbedo *= 0.80 + macro_ * 0.42;
-
-        // Gentle grade only. The library textures carry a lot of high-frequency
-        // speckle; pushing saturation hard turns that speckle into confetti.
-        float lum_ = dot(gAlbedo, vec3(0.2126, 0.7152, 0.0722));
-        gAlbedo = mix(vec3(lum_), gAlbedo, 0.86);
-        gAlbedo = clamp(gAlbedo, 0.0, 0.85);
-
         // Wet, darker ground where the river reaches the bank.
-        float wet_ = 1.0 - smoothstep(0.0, 2.6, vWorldPos.y - uWaterLevel);
-        gAlbedo *= mix(1.0, 0.52, wet_);
-        gRough = mix(gRough, 0.22, wet_ * 0.85);
+        float wet_ = 1.0 - smoothstep(0.0, 0.7, vWorldPos.y - uWaterLevel);
+        albedo_ *= mix(1.0, 0.56, wet_);
+        // Under the surface the shine belongs to the water, not to the bed.
+        gRough = mix(gRough, 0.35, wet_ * 0.85 * step(uWaterLevel, vWorldPos.y));
 
-        diffuseColor.rgb = gAlbedo;
+        diffuseColor.rgb = albedo_;
         `,
       )
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(gRough, 0.05, 1.0);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = 0.0;')
+      // The lean is worked out in the world and has to be turned to the
+      // camera's axes, which is where three keeps its normal. It used to be
+      // added there directly, so the same slab was lit differently depending
+      // on which way the player had turned the view.
       .replace(
         '#include <normal_fragment_maps>',
-        /* glsl */ `
-        vec3 wn_ = normalize(vWorldNrm);
-        vec3 tg_ = normalize(vec3(1.0, 0.0, 0.0) - wn_ * wn_.x);
-        vec3 bt_ = normalize(cross(tg_, wn_));
-        vec3 pn_ = normalize(tg_ * gNrmTS.x + bt_ * gNrmTS.y + wn_ * max(gNrmTS.z, 0.15));
-        normal = normalize((viewMatrix * vec4(pn_, 0.0)).xyz);
-        `,
+        /* glsl */ `#include <normal_fragment_maps>
+        normal = normalize((viewMatrix * vec4(normalize(normalize(vWorldNrm) + vec3(lean_.x, 0.0, lean_.y)), 0.0)).xyz);`,
       )
+      // The river bends the sun onto its own bed.
       .replace(
-        '#include <aomap_fragment>',
-        /* glsl */ `
-        float ao_ = clamp(vTerrainAo, 0.0, 1.0);
-        reflectedLight.indirectDiffuse *= ao_;
-        reflectedLight.indirectSpecular *= mix(1.0, ao_, 0.6);
-        `,
-      );
+        '#include <lights_fragment_end>',
+        /* glsl */ `#include <lights_fragment_end>
+        float below_ = uWaterLevel - vWorldPos.y;
+        if (uCaustics > 0.0 && below_ > 0.0) {
+          float web_ = causticAt(vWorldPos.xz * 0.6 + vec2(0.35, -0.42) * below_);
+          reflectedLight.directDiffuse *= mix(1.0, 0.3 + web_ * 1.5, smoothstep(0.0, 0.3, below_) * uCaustics);
+        }`,
+      )
+      .replace('#include <aomap_fragment>', AO_GLSL);
   };
-  material.customProgramCacheKey = () => 'terrain.ground.v1';
+  material.customProgramCacheKey = () => 'terrain.ground.kaykit.v8';
 
   return {
     material,
@@ -361,18 +578,17 @@ export function createGroundMaterial(
 }
 
 /**
- * Cliff faces. Triplanar so a vertical wall shows the same texel density as the
- * plateau above it, with horizontal strata bands and a grass cap that ties the
- * face back into the ground on the upper lip.
+ * Cliff faces: dressed stone masonry.
+ *
+ * The pack models its bricks. At RTS distance a value step per brick plus a
+ * mortar line reads the same for the price of one hash, and it means a 30 m
+ * cliff run never shows a repeating stamp — the grid is world-space, so every
+ * brick on the map is its own.
  */
 export function createCliffMaterial(): CliffMaterialResult {
-  const stone = materials.textures('cliff.stone');
-  const rock = materials.textures('ground.rock');
-  const grass = materials.textures('ground.grass');
-
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 1,
+    roughness: 0.9,
     metalness: 0,
   });
   material.name = 'terrain.cliff';
@@ -380,11 +596,13 @@ export function createCliffMaterial(): CliffMaterialResult {
   material.onBeforeCompile = (shader) => {
     injectVaryings(shader);
 
-    shader.uniforms.uStone = { value: stone.albedo };
-    shader.uniforms.uStoneN = { value: stone.normal };
-    shader.uniforms.uRock = { value: rock.albedo };
-    shader.uniforms.uGrass = { value: grass.albedo };
-    shader.uniforms.uScale = { value: 15.0 };
+    shader.uniforms.uStone = { value: packColour(PALETTE.cliff) };
+    shader.uniforms.uStoneDark = { value: packColour(PALETTE.cliffDark) };
+    // Moss on stone is the weed accent, not the field base.
+    shader.uniforms.uGrass = { value: packColour(PALETTE.grassWeed) };
+    shader.uniforms.uBrick = { value: BRICK };
+    shader.uniforms.uWaterLevel = { value: WATER_SURFACE };
+    Object.assign(shader.uniforms, reliefUniforms(fx.relief), waterUniforms(fx));
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -393,85 +611,101 @@ export function createCliffMaterial(): CliffMaterialResult {
         varying vec3 vWorldPos;
         varying vec3 vWorldNrm;
         varying float vTerrainAo;
-        uniform sampler2D uStone;
-        uniform sampler2D uStoneN;
-        uniform sampler2D uRock;
-        uniform sampler2D uGrass;
-        uniform float uScale;
+        ${RELIEF_GLSL}
+        ${WATER_GLSL}
+        uniform float uWaterLevel;
+        uniform vec3 uStone;
+        uniform vec3 uStoneDark;
+        uniform vec3 uGrass;
+        uniform vec2 uBrick;
         ${NOISE_GLSL}
-        vec3 cAlbedo; vec3 cWorldN; float cRough;
+        float cRough;
         `,
       )
       .replace(
         '#include <map_fragment>',
         /* glsl */ `
         vec3 wn_ = normalize(vWorldNrm);
-        vec3 bw_ = pow(abs(wn_), vec3(4.0));
-        bw_ /= (bw_.x + bw_.y + bw_.z);
-        vec3 p_ = vWorldPos / uScale;
+        // How vertical this fragment is. The brick grid is laid on the face,
+        // so it has to fade out before it can stripe anything near-horizontal.
+        float vert_ = 1.0 - smoothstep(0.35, 0.78, abs(wn_.y));
 
-        vec3 ax_ = texture2D(uStone, p_.zy).rgb;
-        vec3 ay_ = texture2D(uStone, p_.xz).rgb;
-        vec3 az_ = texture2D(uStone, p_.xy).rgb;
-        cAlbedo = ax_ * bw_.x + ay_ * bw_.y + az_ * bw_.z;
+        // Run along the face: whichever horizontal axis the face points least
+        // along, which for an axis-aligned step face is exact and for a
+        // diagonal one is near enough at this distance.
+        float alongZ_ = step(abs(wn_.z), abs(wn_.x));
+        float run_ = mix(vWorldPos.x, vWorldPos.z, alongZ_);
+        float course_ = floor(vWorldPos.y / uBrick.y);
+        // Running bond: every other course offset by half a brick, which is
+        // what stops the joints from lining up into a visible column.
+        float bond_ = mod(course_, 2.0) * 0.5;
+        float along_ = run_ / uBrick.x + bond_;
 
-        // Second, much coarser rock octave. Its period is incommensurate with
-        // the first, which is what stops the crack network from reading as a
-        // repeating stamp across a long cliff run.
-        vec3 q_ = p_ * 0.237;
-        vec3 bx_ = texture2D(uRock, q_.zy).rgb;
-        vec3 by_ = texture2D(uRock, q_.xz).rgb;
-        vec3 bz_ = texture2D(uRock, q_.xy).rgb;
-        cAlbedo = mix(cAlbedo, (bx_ * bw_.x + by_ * bw_.y + bz_ * bw_.z), 0.42);
+        float step3_ = wStep3(wHash21(vec2(floor(along_), course_) + 3.7));
+        vec3 albedo_ = mix(uStoneDark, uStone, 0.42 + step3_ * 0.58);
 
-        // Sedimentary strata: horizontal banding warped by noise, which is what
-        // makes a generated cliff read as rock rather than as a displaced plane.
-        float band_ = sin(vWorldPos.y * 1.35 + wFbm(vWorldPos.xz * 0.09) * 4.2);
-        cAlbedo *= 0.86 + 0.24 * band_ * band_;
-        cAlbedo *= 0.82 + wFbm(vWorldPos.xz * 0.05 + vWorldPos.y * 0.02) * 0.5;
+        // Mortar. Faded out past 55 m, where the joint is sub-pixel and would
+        // only alias into a shimmer.
+        vec2 bf_ = vec2(fract(along_), fract(vWorldPos.y / uBrick.y));
+        vec2 edge_ = min(bf_, 1.0 - bf_);
+        float joint_ = smoothstep(0.0, 0.06, min(edge_.x, edge_.y));
+        float camD_ = distance(cameraPosition, vWorldPos);
+        joint_ = mix(1.0, joint_, (1.0 - smoothstep(55.0, 95.0, camD_)) * vert_);
+        albedo_ *= mix(0.72, 1.0, joint_);
 
-        vec3 nx_ = texture2D(uStoneN, p_.zy).xyz * 2.0 - 1.0;
-        vec3 ny_ = texture2D(uStoneN, p_.xz).xyz * 2.0 - 1.0;
-        vec3 nz_ = texture2D(uStoneN, p_.xy).xyz * 2.0 - 1.0;
-        vec3 tnx_ = vec3(nx_.xy + wn_.zy, abs(nx_.z) * wn_.x);
-        vec3 tny_ = vec3(ny_.xy + wn_.xz, abs(ny_.z) * wn_.y);
-        vec3 tnz_ = vec3(nz_.xy + wn_.xy, abs(nz_.z) * wn_.z);
-        cWorldN = normalize(tnx_.zyx * bw_.x + tny_.xzy * bw_.y + tnz_.xyz * bw_.z);
+        // Where the face is not vertical the brick pattern is wrong, so blend
+        // back to plain stone with a little noise instead.
+        vec3 plain_ = mix(uStoneDark, uStone, 0.5 + (wStep3(wNoise(vWorldPos.xz * 0.55)) - 0.5) * 0.5);
+        albedo_ = mix(plain_, albedo_, vert_);
 
-        cRough = 0.78;
+        // Vegetation creeps over anything approaching horizontal. A hard-ish
+        // noise threshold, not a smooth falloff: the pack's moss has an edge.
+        float cap_ = smoothstep(0.58, 0.82, wn_.y);
+        cap_ *= smoothstep(0.44, 0.56, wFbm(vWorldPos.xz * 0.3));
+        albedo_ = mix(albedo_, uGrass, cap_);
 
-        // Grass and moss creep over anything approaching horizontal.
-        float cap_ = smoothstep(0.55, 0.9, wn_.y);
-        cap_ *= 0.35 + 0.65 * smoothstep(0.35, 0.7, wFbm(vWorldPos.xz * 0.28));
-        // The library stone ramp is a cold blue-grey; warm and desaturate it so
-        // rock reads as stone under a late-afternoon key rather than as ice.
-        float sl_ = dot(cAlbedo, vec3(0.2126, 0.7152, 0.0722));
-        cAlbedo = mix(vec3(sl_), cAlbedo, 0.45) * vec3(1.16, 1.04, 0.88);
+        cRough = mix(0.9, 0.94, cap_);
 
-        vec3 capCol_ = texture2D(uGrass, vWorldPos.xz / 9.0).rgb;
-        cAlbedo = mix(cAlbedo, capCol_ * vec3(0.9, 0.98, 0.78), cap_);
-        cWorldN = normalize(mix(cWorldN, wn_, cap_ * 0.7));
-        cRough = mix(cRough, 0.96, cap_);
+        // Every block stands on its own: worn edges, a face that is not quite
+        // flush with its neighbours', and chisel marks across it.
+        vec3 leaning_ = wn_;
+        if (uRelief > 0.0) {
+          float near_ = (1.0 - smoothstep(75.0, 140.0, camD_)) * vert_ * uRelief;
+          vec2 block_ = vec2(floor(along_), course_);
+          vec2 at_ = bf_ - 0.5;
+          vec2 worn_ = sign(at_) * (1.0 - smoothstep(0.0, 0.11, (0.5 - abs(at_)) * uBrick));
+          vec2 set_ = vec2(wHash21(block_ + 4.3), wHash21(block_ + 8.9)) - 0.5;
+          vec4 rel_ = reliefAt(uStoneRelief, vec2(run_, vWorldPos.y) + step3_ * 1.7, 3.1);
+          vec2 lean_ = (worn_ * 0.7 + set_ * 0.26) * near_ + rel_.xy * 0.62 * uRelief * mix(0.4, 1.0, vert_);
+          leaning_ = normalize(wn_ + mix(vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), alongZ_) * lean_.x + vec3(0.0, lean_.y, 0.0));
+          albedo_ *= 1.0 + rel_.z * 0.36 * uRelief;
+          cRough = clamp(cRough + (rel_.w * 0.3 + (set_.x - 0.15) * 0.16) * uRelief, 0.45, 1.0);
+        }
 
-        diffuseColor.rgb = cAlbedo;
+        diffuseColor.rgb = albedo_;
         `,
       )
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = cRough;')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = 0.0;')
       .replace(
         '#include <normal_fragment_maps>',
-        'normal = normalize((viewMatrix * vec4(cWorldN, 0.0)).xyz);',
+        /* glsl */ `#include <normal_fragment_maps>
+        normal = normalize((viewMatrix * vec4(leaning_, 0.0)).xyz);`,
       )
+      // What bounces off the river plays over the walls of the gorge.
       .replace(
-        '#include <aomap_fragment>',
-        /* glsl */ `
-        float ao_ = clamp(vTerrainAo, 0.0, 1.0);
-        reflectedLight.indirectDiffuse *= ao_;
-        reflectedLight.indirectSpecular *= mix(1.0, ao_, 0.6);
-        `,
-      );
+        '#include <lights_fragment_end>',
+        /* glsl */ `#include <lights_fragment_end>
+        float over_ = vWorldPos.y - uWaterLevel;
+        if (uCaustics > 0.0 && over_ < 4.0 && abs(vWorldPos.x) < 15.0) {
+          float web_ = causticAt(vec2(run_, vWorldPos.y) * 0.55);
+          float near_ = 1.0 - smoothstep(0.0, 4.0, max(over_, 0.0));
+          reflectedLight.indirectDiffuse += uSunColor * RECIPROCAL_PI * material.diffuseColor * web_ * near_ * near_ * 0.3 * uCaustics;
+        }`,
+      )
+      .replace('#include <aomap_fragment>', AO_GLSL);
   };
-  material.customProgramCacheKey = () => 'terrain.cliff.v1';
+  material.customProgramCacheKey = () => 'terrain.cliff.kaykit.v3';
 
   return {
     material,

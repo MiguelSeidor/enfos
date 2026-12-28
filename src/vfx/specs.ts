@@ -62,6 +62,7 @@
  * impact short and hot, residue long and faint.
  */
 
+import { FILM, type FilmSpec } from './films';
 import { GSHAPE } from './ground';
 import { BLEND_SOFT, type BurstSpec } from './quads';
 import { DECAL, SPRITE } from './sprites';
@@ -92,6 +93,24 @@ export const pop =
   (attack: number, power = 1.6, peak = 1) =>
   (t: number): number =>
     peak * (t < attack ? t / attack : Math.pow(1 - (t - attack) / (1 - attack), power));
+
+/**
+ * Triangle: 0 at birth, `peak` at the midpoint, 0 at death.
+ *
+ * The curve for an effect that is REPLAYED on a cadence rather than played
+ * once, and the reason the one standing aura in the game does not throb.
+ *
+ * Two linear triangles offset by half their own life sum to exactly `peak` at
+ * every instant. So an aura whose life is twice its replay period holds a
+ * constant brightness with no state, no new engine machinery and nothing for
+ * the simulation to own -- the overlap does the work. `pop` cannot do this:
+ * its maximum is a single instant, so consecutive emissions cross-fade through
+ * a dip and the eye reads a pulse twice a second.
+ */
+export const sustain =
+  (peak = 1) =>
+  (t: number): number =>
+    peak * (1 - Math.abs(t * 2 - 1));
 
 // ── Ground shapes ────────────────────────────────────────────────────────────
 
@@ -149,10 +168,40 @@ export interface ShakeSpec {
 export interface EffectSpec {
   ground?: GroundShapeSpec[];
   bursts?: BurstSpec[];
+  /** Humo y fuego en movimiento. Ver `films.ts` y `BurstSpec.plain`. */
+  films?: FilmSpec[];
   /** One decal, or a stack of them arriving at different times. */
   residue?: ResidueSpec | ResidueSpec[];
   /** Camera shake, only where the effect is the whole event. */
   shake?: [number, number] | ShakeSpec[];
+  /** Algo que CAE sobre el punto, desde arriba. Ver `BoltSpec`. */
+  bolt?: BoltSpec;
+}
+
+/**
+ * Un rayo que baja del cielo a un punto.
+ *
+ * El motor tenia toda la gramatica menos esta. Un efecto podia abrirse por el
+ * suelo (`ground`), salpicar particulas (`bursts`), dejar marca (`residue`) o
+ * ir de un sitio a otro por el aire (`BEAMS`, horizontal: los dos extremos se
+ * ponen a la misma altura sobre el terreno). Lo que no podia era venir de
+ * ARRIBA, y por no poder, el Yunque del cielo --- una carta cuyo nombre y cuya
+ * descripcion dicen *"cae un rayo"* --- se estaba dibujando como un anillo
+ * expandiendose por el suelo. El dueno lo cazo: *"tampoco se ve un rayo caer
+ * de ningun sitio"*. Tenia razon, y no era que el efecto estuviera mal
+ * elegido: es que el efecto no existia.
+ */
+export interface BoltSpec {
+  /** Que entrada de `BEAMS` lo dibuja. */
+  beam: string;
+  /** Metros por encima del punto donde empieza. */
+  height: number;
+  /** Cuanto se desvia lateralmente cada codo. Un rayo recto no es un rayo. */
+  spread: number;
+  /** En cuantos tramos se parte la bajada. */
+  segments?: number;
+  /** Segundos que esta en pantalla. Corto: un rayo es un destello. */
+  life: number;
 }
 
 // ── Shared building blocks ───────────────────────────────────────────────────
@@ -403,6 +452,63 @@ const smoulder = (color: number, count: number, at = 0, intensity = 1.15): Burst
   alpha: 0.78,
   fadeIn: 0.1,
   decay: 0.9,
+});
+
+// ── Humo y fuego en movimiento ───────────────────────────────────────────────
+//
+// Lo que estos tres pintan sustituye a las lenguas y a las nubes dibujadas del
+// mismo efecto, que llevan `plain: true` y quedan para la calidad baja.
+
+/**
+ * Un estallido: bola de fuego que rueda sobre sí misma y se queda en humo.
+ *
+ * El calor va bajo a propósito. Es área, y a la que pasa del umbral del brillo
+ * deja de ser fuego y se vuelve un agujero blanco: el fogonazo lo ponen el
+ * destello y las chispas de al lado.
+ */
+export const estallido = (count: number, o: Partial<FilmSpec> = {}): FilmSpec => ({
+  film: FILM.explosion,
+  count,
+  size: [1.6, 2],
+  sizeEnd: 1.25,
+  life: [0.65, 0.9],
+  smoke: 0x5e5249,
+  fire: 0xffcc44,
+  heat: 0.42,
+  heatEnd: 0.46,
+  pace: 0.72,
+  fadeFrom: 0.5,
+  tilt: 0.25,
+  ...o,
+});
+
+/**
+ * El mismo, pequeño y de los que saltan varias veces por segundo: se apaga
+ * antes de llegar a humo, que a ese ritmo sería una mugre encima de todo.
+ */
+export const fogonazo = (count: number, o: Partial<FilmSpec> = {}): FilmSpec =>
+  estallido(count, { size: [1.1, 1.6], life: [0.32, 0.46], to: 0.5, heat: 0.5, heatEnd: 0.7, fadeFrom: 0.45, front: 0.4, ...o });
+
+/** Una llama con cuerpo, de pie. Casi no tapa: quien arde tiene que verse. */
+export const hoguera = (count: number, o: Partial<FilmSpec> = {}): FilmSpec => ({
+  film: FILM.flame,
+  count,
+  ring: 0.3,
+  ringJitter: 0.5,
+  front: 0.7,
+  size: [1.9, 2.4],
+  sizeEnd: 0.92,
+  life: [0.6, 0.8],
+  rise: [0.1, 0.4],
+  smoke: 0x2a211b,
+  cover: 0.3,
+  fire: 0xffc040,
+  heat: 0.5,
+  heatEnd: 0.42,
+  fadeIn: 0.2,
+  fadeFrom: 0.5,
+  tilt: 0.12,
+  ...o,
 });
 
 // Written as constants rather than inline so the debris and the puffs of one
@@ -995,6 +1101,38 @@ EFFECTS['meteor.herald'] = {
  * cause of the wave rather than as its twin. Three frames is enough for that.
  */
 EFFECTS['impact.meteor'] = {
+  films: [
+    // La bola de fuego, y a su alrededor las que levanta: una sola, por buena
+    // que sea, se lee como una pegatina.
+    estallido(1, { size: [1.5, 1.6], scaled: true, life: [1.35, 1.45], smoke: 0x6e6058, tilt: 0.15 }),
+    estallido(6, {
+      at: 0.05,
+      ring: 0.5,
+      ringJitter: 0.25,
+      size: [0.55, 0.85],
+      scaled: true,
+      life: [0.85, 1.25],
+      speed: [1, 2.6],
+      drag: 2,
+      smoke: 0x74665a,
+    }),
+    {
+      film: FILM.puff,
+      count: 9,
+      at: 0.06,
+      ring: 0.7,
+      ringJitter: 0.2,
+      size: [0.4, 0.65],
+      scaled: true,
+      sizeEnd: 1.8,
+      life: [1.1, 1.7],
+      speed: [4, 7],
+      drag: 2.6,
+      smoke: 0x8a7862,
+      alpha: 0.42,
+      fadeIn: 0.06,
+    },
+  ],
   ground: [
     flashRing(0xfff0d2, 0.24, 1.9),
     {
@@ -1036,6 +1174,7 @@ EFFECTS['impact.meteor'] = {
       // firework; opening the base to the width of the crater is what turns it
       // into something erupting out of a hole.
       count: 22,
+      plain: true,
       layer: SPRITE.streak,
       ring: 0.3,
       ringJitter: 0.55,
@@ -1073,15 +1212,15 @@ EFFECTS['impact.meteor'] = {
       stretch: 0.8,
       decay: 1.3,
     },
-    dustPuffs(0x6e5a48, 26),
+    { ...dustPuffs(0x6e5a48, 26), plain: true },
     coreFlash(0xffe6c2, 1.9, 0.26, 1.9),
     // — residue. The meteor's whole claim is that this patch of ground is
     //   ruined: heavy smoke rolling out for two and a half seconds, embers
     //   floating off it, and a scorch that is still there half a minute later.
     //   Two smoke passes at different values, because one flat grey cloud is a
     //   sprite and two overlapping ones are weather.
-    smoulder(0x8a7a66, 12, 0.3, 1.0),
-    smoulder(0x5c5046, 8, 0.72, 1.3),
+    { ...smoulder(0x8a7a66, 12, 0.3, 1.0), plain: true },
+    { ...smoulder(0x5c5046, 8, 0.72, 1.3), plain: true },
     motes(0xff9a48, 18, 0.55, [1.3, 2.6]),
     {
       count: 10,
@@ -1196,6 +1335,7 @@ EFFECTS['muzzle.holy'] = {
 
 // A lick of flame from burning ground: small, low and brief, fired over and over.
 EFFECTS['burn.tick'] = {
+  films: [hoguera(1, { ringJitter: 0.6, size: [1.4, 1.9], life: [0.5, 0.75] })],
   ground: [
     {
       shape: GSHAPE.glow,
@@ -1224,6 +1364,103 @@ EFFECTS['burn.tick'] = {
       intensity: 1.3,
       intensityEnd: 0.05,
       drag: 0.8,
+    },
+  ],
+};
+
+/**
+ * Brasa del vado: the only standing aura in this table.
+ *
+ * Everything else here is an event, authored as the three beats at the top of
+ * this file. That structure is wrong for a thing that is simply *true* for as
+ * long as you hold the card, and authoring it as an event is exactly how it
+ * came to be invisible: the card drew `aura.shout` -- a generic impact ring,
+ * the same one a shout uses -- and only on the periods where it happened to
+ * burn something. The owner's report was not "it does not work", it was "I
+ * cannot see it", and he was right.
+ *
+ * So this one is a state. `draft.ts` replays it every 0.5 s whether or not
+ * anything is standing in it, and the life below is 1.0 s: exactly twice that
+ * period, which is what makes `sustain` sum to a constant. Changing one means
+ * changing the other.
+ *
+ * Fire's dialect, since the school table at the top of this file does not list
+ * it. Not a ring in orange -- that is the failure the table exists to prevent.
+ * The fragment shader samples its turbulence in polar space against `uTime`
+ * (see `ground.ts`), so a wide soft ring already breaks up along its own
+ * circumference and crawls. That crawl *is* the fire: ragged and drifting,
+ * next to frost's facets and holy's spokes, and it costs nothing.
+ *
+ * Everything here is held low. This is the one effect on screen for an entire
+ * match, and a permanent effect is the last place in the game to spend the
+ * bloom budget.
+ */
+EFFECTS['aura.brasa'] = {
+  ground: [
+    {
+      // The pool at his feet, which is the part the owner asked for by name.
+      // A glow and not a disc: `p0` is a falloff power, so the light is
+      // brightest where he is standing and has died before the rim. That
+      // reads as him being the source of it, where a filled disc reads as a
+      // circle he happens to be inside.
+      shape: GSHAPE.glow,
+      color: 0xff7a2a,
+      // `p0` is the falloff power, and it was the whole reason the first pass
+      // of this still had no pool: at 2.6 the light is a hot point the hero's
+      // own body stands on top of, and the ground between him and the rim is
+      // untouched. Just over 1 is a wash that actually reaches the rim.
+      intensity: 0.7,
+      life: 1,
+      size: 0.97,
+      alpha: sustain(0.3),
+      p0: 1.15,
+    },
+    {
+      // The rim, at the true damage radius, so the aura also answers where
+      // the burning stops.
+      //
+      // The radius is FIXED, which is the opposite of every other ring in
+      // this file. An animated `p0` would be at a different phase in each
+      // overlapping emission and their sum would boil. The motion is already
+      // paid for by the shader's crawling turbulence; this only has to hold
+      // still and let it happen.
+      shape: GSHAPE.ring,
+      color: 0xff5c1c,
+      intensity: 0.8,
+      life: 1,
+      size: 1,
+      alpha: sustain(0.32),
+      p0: 0.93,
+      p1: 0.11,
+      p2: 1,
+    },
+  ],
+  bursts: [
+    {
+      // Few, slow, and drifting rather than thrown. `burn.tick` throws eight
+      // in a 0.6 s puff, which is right for a puff and would be a bonfire at
+      // two emissions a second for fifty waves. The swirl is what stops five
+      // embers reading as five embers: they wander instead of rising on
+      // rails.
+      count: 10,
+      layer: SPRITE.ember,
+      ring: 0.6,
+      ringJitter: 1,
+      y: 0.12,
+      speed: [0.1, 0.5],
+      rise: [1.3, 3],
+      swirl: [0.3, 1.2],
+      size: [0.15, 0.3],
+      sizeEnd: 0.34,
+      life: [0.6, 1.15],
+      color: EMBER,
+      colorEnd: 0x7a1e0c,
+      // Over 1.4 is reserved for features under half a metre, which these are.
+      intensity: 1.4,
+      intensityEnd: 0.04,
+      drag: 0.9,
+      // 1 and not the default 2: these are matter drifting, not light dying.
+      decay: 1,
     },
   ],
 };
@@ -1647,7 +1884,9 @@ EFFECTS['impact'] = {
 
 // ── Hit feedback ─────────────────────────────────────────────────────────────
 // Fired on every landed attack, so these are the cheapest specs in the table:
-// under a dozen particles and no ground shape unless the hit was a crit.
+// a handful of particles and NOTHING on the ground. Un golpe ocurre sobre un
+// cuerpo; lo que se dibuja en el suelo es de las cosas que caen al suelo y
+// tienen radio. El crítico tampoco lleva anillo: ver `hit.crit`.
 
 EFFECTS['hit.physical'] = {
   bursts: [
@@ -1689,45 +1928,48 @@ EFFECTS['hit.physical'] = {
   ],
 };
 
-// A crit is the one piece of hit feedback allowed a ring, so it gets the thin
-// bright one too. It fires often enough that this is the whole budget: no
-// gather, no residue, one extra ground instance.
+/**
+ * Un crítico, SIN onda en el suelo.
+ *
+ * Esto tenía dos formas en el suelo: un anillo fino y una onda de choque de
+ * 1,6 m que, con la escala 1,8 con que se dispara, se abría casi tres metros.
+ * Un crítico no estalla en el suelo ni tiene radio: es el mismo golpe en el
+ * mismo cuerpo, más fuerte. El anillo decía al jugador que algo había caído
+ * ahí y afectaba a un área, y las dos cosas eran mentira.
+ *
+ * Y se nota, porque se dispara mucho: Talón tiene 16 % de crítico, o sea una
+ * onda cada seis golpes, a intervalos irregulares. El dueño lo vio tres veces
+ * y le echó la culpa a tres cartas distintas, porque la onda nunca fue de
+ * ninguna carta --- era el crítico.
+ *
+ * Lo que distingue ahora un crítico de un golpe normal está TODO sobre el
+ * cuerpo: el doble de chispas, más rápidas y más estiradas (una estrella que
+ * sale del cuerpo, no un círculo en el suelo) y un destello en el centro más
+ * grande y más brillante. Sigue siendo barato, que es lo que tiene que ser
+ * algo que se pinta una de cada seis veces.
+ */
 EFFECTS['hit.crit'] = {
-  ground: [
-    { ...flashRing(0xfff2d4, 0.15, 1.6), size: 1.3 },
-    {
-      shape: GSHAPE.shock,
-      color: 0xffc98a,
-      intensity: 0.9,
-      life: 0.3,
-      size: 1.6,
-      alpha: pop(0.1, 1.6, 0.5),
-      p0: out(0.1, 0.9),
-      p1: ringBand(0.22),
-      p2: 0.6,
-    },
-  ],
   bursts: [
     {
-      count: 12,
+      count: 22,
       layer: SPRITE.spark,
       ring: 0.1,
       y: 1.0,
       yJitter: 0.6,
-      speed: [5, 13],
+      speed: [7, 17],
       rise: [2, 7],
-      size: [0.16, 0.34],
-      sizeEnd: 0.35,
-      life: [0.28, 0.5],
-      color: 0xfff0c8,
+      size: [0.17, 0.36],
+      sizeEnd: 0.32,
+      life: [0.26, 0.46],
+      color: 0xfff6dc,
       colorEnd: 0xff7020,
-      intensity: 1.9,
+      intensity: 2.3,
       intensityEnd: 0.08,
       gravity: -14,
-      stretch: 0.9,
-      decay: 1.4,
+      stretch: 1.35,
+      decay: 1.5,
     },
-    coreFlash(0xffe6bc, 0.9, 0.12, 1.9),
+    coreFlash(0xfff0cf, 1.25, 0.14, 2.6),
   ],
 };
 
@@ -2122,6 +2364,60 @@ BEAMS['beam.arrow'] = {
  * takes to turn the volley from sparks appearing on the ground into a rain of
  * arrows landing — and it costs two particles.
  */
+/**
+ * One blade of the Sudario, at the point it currently occupies.
+ *
+ * The orbital dealt damage from the day it was written and drew NOTHING: the
+ * only effect it ever asked for was a spark on the enemy it cut, so a player
+ * standing in an empty lane with four ranks of it saw an empty lane. A relic
+ * whose whole promise is "something is circling you, killing things" cannot be
+ * invisible.
+ *
+ * Drawn as a trail of samples rather than as an object, because the particle
+ * pool is the one renderer this game has and a mesh orbiting each hero would
+ * have been a second one. The simulation asks for this at each blade's own
+ * position every tick: at 30 samples a second against a fifth of a second of
+ * life, six are alive at once and the eye joins them into a single bright edge
+ * sweeping round the hero. Warm, to agree with `hit.pierce`, which is what the
+ * player sees the instant the edge lands.
+ */
+EFFECTS['draft.blade'] = {
+  bursts: [
+    // The edge. Over the bloom threshold on purpose -- it is the only thing in
+    // the effect the player is meant to actually track.
+    {
+      count: 1,
+      layer: SPRITE.shard,
+      y: 1.15,
+      size: [0.78, 0.78],
+      sizeEnd: 0.92,
+      life: [0.22, 0.22],
+      color: 0xffeec4,
+      colorEnd: 0xe8a63c,
+      intensity: 1.65,
+      intensityEnd: 0.35,
+      spin: [-6, 6],
+      decay: 1.4,
+    },
+    // The wake: dimmer, slower to go, and what actually joins one sample to
+    // the next instead of leaving a dotted line.
+    {
+      count: 1,
+      layer: SPRITE.streak,
+      y: 1.15,
+      size: [0.6, 0.6],
+      sizeEnd: 0.24,
+      life: [0.34, 0.34],
+      color: 0xffcf72,
+      colorEnd: 0x9c5c18,
+      intensity: 1.2,
+      intensityEnd: 0,
+      alpha: 0.8,
+      decay: 1.7,
+    },
+  ],
+};
+
 EFFECTS['hit.pierce'] = {
   bursts: [
     {
@@ -2217,6 +2513,506 @@ EFFECTS['impact.dash'] = {
       intensityEnd: 0.14,
       drag: 3,
       alpha: 0.32,
+    },
+  ],
+};
+
+
+// ── Los estados elementales, vistos ───────────────────────────────────
+//
+// Estos cuatro no son impactos: son ESTADOS. Un impacto ocurre y se acaba; una
+// carga de veneno dura cinco segundos y el jugador tiene que poder ver, en
+// cualquier instante de esos cinco segundos, que ese cuerpo esta envenenado y
+// cuanto.
+//
+// No hay un subsistema de efectos persistentes y no se ha anadido uno: el
+// reloj de elementos ya corre dos veces por segundo (`ELEMENT_PERIOD`), asi
+// que cada estado se vuelve a emitir en cada tic, corto y barato, con el
+// tamano y el numero de particulas atados a las acumulaciones. Un estado es,
+// literalmente, el mismo efecto repetido mientras dura. Eso evita un sistema
+// nuevo y hace que la intensidad visual y la mecanica no puedan desincronizarse:
+// salen del mismo numero.
+//
+// Cada uno tiene su propia forma, no solo su propio color, que es la regla de
+// la tabla del principio de este fichero:
+//
+//   veneno  → humo. Materia que se levanta y se queda.
+//   rayo    → orbes que giran. Cuentan: uno por acumulacion.
+//   hielo   → cristal en el suelo. Quieto, geometrico, creciendo.
+//   fuego   → brasas que suben. Ya existia (`burn.tick`).
+
+/**
+ * Savia negra sobre un cuerpo.
+ *
+ * Humo negro, no verde. El verde es el color de la carta y de su marca en la
+ * interfaz; sobre un cuerpo en un campo de noche un verde saturado se lee como
+ * un aura magica cualquiera. Lo que el dueno pidio es humo negro, y el humo
+ * negro tiene una ventaja encima de ser lo pedido: es lo unico de los cuatro
+ * que OSCURECE en vez de iluminar, asi que no compite con ninguno de los otros
+ * tres por el mismo brillo.
+ *
+ * `decay: 0.8` es residuo que se queda colgado, no luz que muere. `drag` alto
+ * y `rise` corto para que suba despacio y se detenga a la altura del pecho, no
+ * para que salga disparado.
+ *
+ * ── Por que la primera version no se veia ──────────────────────────────────
+ *
+ * La primera tanda de esta especie salio invisible y la sospecha era la de
+ * siempre --- "negro aditivo no se ve". Era falsa: `blend: 1` es `BLEND_SOFT`,
+ * normal-blended, y el sondeo confirmo que los siete cuerpos se emitian. El
+ * fallo era de FUERZA, no de canal.
+ *
+ * Con normal blending el pixel resultante es `src * a + dst * (1 - a)`, y esa
+ * `a` no es la del spec sola: es `texturaAlpha * alpha * desvanecimiento`. El
+ * sprite de humo es un borron suave cuyo alpha de textura apenas pasa de 0.3
+ * en el centro. Con `alpha: 0.5` el humo oscurecia el marmol un quince por
+ * ciento como mucho --- una sombra, no humo --- y a la distancia de juego,
+ * repartido en un quad de 1.9 unidades, nada.
+ *
+ * Asi que: alpha casi opaco, mas cuerpos, vida mas larga que el periodo del
+ * elemento (0.5 s) para que las bocanadas se solapen y formen columna, y el
+ * color LEVANTADO del negro puro a un oliva oscuro. Esto ultimo es lo menos
+ * evidente y lo que mas importa: humo que tiende a negro puro se lee como
+ * sombra proyectada, porque es lo que hace una sombra. El humo de verdad se
+ * lee por masa y contraste, no por ser el valor mas oscuro posible.
+ *
+ * Y una mancha en el suelo a los pies, `soft`, que es la unica parte que
+ * sobrevive a los 79 pixeles del cuerpo cuando la columna queda fina.
+ */
+EFFECTS['elem.veneno'] = {
+  ground: [
+    {
+      // La mancha. Oscurece el suelo en vez de iluminarlo, igual que el humo:
+      // el veneno es el unico de los cuatro que resta luz, y eso es lo que lo
+      // hace distinguible de los otros tres sin pelearse con ninguno.
+      shape: GSHAPE.glow,
+      color: 0x1b2412,
+      intensity: 0.9,
+      life: 0.95,
+      size: 0.62,
+      alpha: (t) => 0.42 * (1 - t * 0.55),
+      p0: 2.0,
+      soft: true,
+      decalLayer: DECAL.grain,
+    },
+  ],
+  bursts: [
+    {
+      count: 7,
+      layer: SPRITE.smoke,
+      blend: 1,
+      ring: 0.3,
+      ringJitter: 0.55,
+      y: 0.3,
+      yJitter: 0.5,
+      speed: [0.05, 0.32],
+      rise: [0.5, 0.95],
+      swirl: [-0.25, 0.25],
+      size: [0.45, 0.72],
+      sizeEnd: 2.3,
+      // Mas larga que ELEMENT_PERIOD a proposito: cada bocanada alcanza a la
+      // siguiente y lo que se ve es una columna que sube, no siete pedos.
+      life: [1.1, 1.7],
+      // La rampa de valor, que es lo unico que hace que esto se vea.
+      //
+      // Nace gris claro y muere casi negro. No es un adorno: una bocanada de
+      // un solo valor oscuro es invisible contra la sombra del Nucleo, y una
+      // de un solo valor claro no es humo negro, es vapor. Naciendo clara se
+      // recorta contra el suelo en sombra; muriendo negra se recorta contra
+      // el marmol; y como pasa la mayor parte de su vida en la mitad oscura
+      // de la rampa, la impresion que queda es de humo sucio.
+      color: 0xc6cab6,
+      colorEnd: 0x191d12,
+      intensity: 1,
+      intensityEnd: 0.55,
+      drag: 1.6,
+      alpha: 0.9,
+      decay: 0.8,
+      spin: [-0.5, 0.5],
+    },
+    {
+      // Una pizca de verde enfermo DENTRO del humo, no encima. Es lo que dice
+      // de que humo se trata sin tenir la silueta entera.
+      count: 3,
+      layer: SPRITE.dust,
+      blend: 0,
+      ring: 0.22,
+      y: 0.45,
+      yJitter: 0.4,
+      speed: [0.05, 0.2],
+      rise: [0.3, 0.6],
+      size: [0.12, 0.22],
+      sizeEnd: 0.6,
+      life: [0.6, 1],
+      color: 0x7fb043,
+      colorEnd: 0x24341a,
+      intensity: 0.8,
+      drag: 2.2,
+      alpha: 0.7,
+      decay: 1.1,
+    },
+  ],
+};
+
+/**
+ * Chispa ya no tiene efecto de rafaga, y es a proposito.
+ *
+ * Los orbes que cuentan las cargas viven en `stepOrbs`, en src/vfx/index.ts,
+ * dibujados a mano sobre el cuerpo cada fotograma. Aqui habia un efecto
+ * `elem.rayo` con `swirl` que parecia una orbita y no lo era: `swirl` pone una
+ * velocidad tangencial una sola vez al nacer, asi que la chispa salia recta de
+ * lado y tres de ellas cada medio segundo se leian como una onda abriendose
+ * desde un punto --- exactamente lo que el dueno no queria. No lo reintentes
+ * con una rafaga: una orbita necesita integrar el angulo y necesita un centro
+ * que ande con el monstruo, y una particula no sabe hacer ninguna de las dos.
+ */
+
+/**
+ * Yunque del cielo: un rayo que baja y pega en el sitio.
+ *
+ * Lo que sustituye al `impact.nova` que habia aqui. Un anillo abriendose por
+ * el suelo dice dos cosas falsas a la vez: que algo estallo EN el suelo y que
+ * hace dano EN UN RADIO. El Yunque no hace ninguna de las dos --- cae sobre un
+ * cuerpo y le pega a el --- y a rango III salta a dos vecinos, que no es lo
+ * mismo que un circulo.
+ *
+ * Asi que: el rayo baja (`bolt`), y en el punto donde pega las chispas salen
+ * HACIA ARRIBA, que es la direccion que delata de donde vino. Sin anillo.
+ */
+EFFECTS['impact.rayoCae'] = {
+  // Catorce metros: por encima de lo que la camara ve, asi que el rayo entra
+  // por el borde de arriba del encuadre y no "aparece" a media altura.
+  bolt: { beam: 'beam.lightning', height: 14, spread: 0.6, segments: 7, life: 0.17 },
+  bursts: [
+    {
+      // El golpe: rayas cortas saliendo hacia arriba desde los pies.
+      count: 10,
+      layer: SPRITE.streak,
+      ring: 0.25,
+      ringJitter: 0.4,
+      y: 0.1,
+      yJitter: 0.3,
+      speed: [0.2, 0.9],
+      rise: [3.2, 6.5],
+      size: [0.12, 0.22],
+      sizeEnd: 0.45,
+      life: [0.16, 0.3],
+      color: 0xffffff,
+      colorEnd: 0x8fd0ff,
+      intensity: 2.2,
+      stretch: 3,
+      drag: 3.4,
+      gravity: -2,
+      decay: 2,
+    },
+    {
+      // El destello del impacto, bajo y corto.
+      count: 6,
+      layer: SPRITE.spark,
+      ring: 0.18,
+      ringJitter: 0.5,
+      y: 0.25,
+      yJitter: 0.5,
+      speed: [0.5, 1.6],
+      rise: [0.8, 2.4],
+      size: [0.14, 0.26],
+      sizeEnd: 0.4,
+      life: [0.2, 0.38],
+      color: 0xeaf6ff,
+      colorEnd: 0x5fa8e8,
+      intensity: 1.8,
+      drag: 2.6,
+      gravity: 3,
+      decay: 1.6,
+    },
+  ],
+  shake: [0.05, 0.1],
+};
+
+/**
+ * La descarga de Chispa: rayitos que envuelven al cuerpo.
+ *
+ * Lo que sustituye a la onda en el suelo. `stretch` alto sobre el sprite de
+ * raya convierte cada particula en un segmento, y con `swirl` fuerte los
+ * segmentos salen tangenciales: eso se lee como arcos corriendo alrededor del
+ * cuerpo, no como esquirlas saliendo de el. Dos capas, una rapida y blanca
+ * (el arco) y otra lenta y ambar (lo que queda brillando un instante despues).
+ */
+EFFECTS['elem.rayo.descarga'] = {
+  bursts: [
+    {
+      count: 14,
+      layer: SPRITE.streak,
+      ring: 0.4,
+      ringJitter: 0.55,
+      y: 0.8,
+      yJitter: 0.7,
+      speed: [0.3, 1.1],
+      rise: [-1.2, 1.2],
+      swirl: [-7, 7],
+      size: [0.14, 0.26],
+      sizeEnd: 0.3,
+      life: [0.12, 0.24],
+      color: 0xfff594,
+      colorEnd: 0xe6cc1a,
+      intensity: 1.6,
+      stretch: 3.4,
+      drag: 3,
+      gravity: 0,
+      decay: 2,
+    },
+    {
+      count: 8,
+      layer: SPRITE.spark,
+      ring: 0.3,
+      ringJitter: 0.7,
+      y: 0.7,
+      yJitter: 0.8,
+      speed: [0.6, 1.8],
+      rise: [0.2, 1.4],
+      swirl: [-3, 3],
+      size: [0.1, 0.18],
+      sizeEnd: 0.35,
+      life: [0.22, 0.42],
+      color: 0xfff28c,
+      colorEnd: 0xc8a81e,
+      intensity: 1.6,
+      drag: 2.4,
+      gravity: 2.5,
+      decay: 1.6,
+    },
+  ],
+  shake: [0.055, 0.1],
+};
+
+/**
+ * Escarcha sobre un cuerpo: el circulo de hielo a los pies.
+ *
+ * `GSHAPE.crystal` es la unica forma del catalogo que crece agujas en vez de
+ * curvas, y es la que ya distingue al hielo del resto de escuelas en
+ * `aura.frost`. Aqui va pequena y pegada a los pies, que es lo que el dueno
+ * describio.
+ *
+ * El `p2` --- la longitud de las agujas --- y el tamano los sube `draft.ts`
+ * con las acumulaciones, asi que el hielo se ve literalmente crecer sobre el
+ * cuerpo golpe a golpe. En la cuarta, que es la que inmoviliza, el circulo se
+ * cierra y se vuelve opaco: la diferencia entre "ralentizado" y "no se mueve"
+ * tiene que verse sin contar acumulaciones.
+ */
+EFFECTS['elem.hielo'] = {
+  ground: [
+    {
+      shape: GSHAPE.crystal,
+      color: 0x7fd4ff,
+      intensity: 0.9,
+      life: 0.6,
+      size: 0.55,
+      alpha: (t) => 0.55 * (1 - t) + 0.18,
+      p0: 0.82,
+      p1: 0.16,
+      p2: 0.6,
+    },
+    {
+      // Escarcha pegada al suelo, alpha-blended: el frio oscurece. Un lavado
+      // aditivo azul diria "aqui ha estallado algo" en vez de "esto esta frio".
+      shape: GSHAPE.glow,
+      color: 0x2a5878,
+      intensity: 0.9,
+      life: 0.6,
+      size: 0.6,
+      alpha: (t) => 0.3 * (1 - t * 0.6),
+      p0: 2.0,
+      soft: true,
+      decalLayer: DECAL.grain,
+    },
+  ],
+  bursts: [
+    {
+      count: 5,
+      layer: SPRITE.shard,
+      ring: 0.62,
+      ringJitter: 0.3,
+      y: 0.15,
+      yJitter: 1.3,
+      speed: [0, 0.1],
+      rise: [-0.5, -0.1],
+      size: [0.14, 0.26],
+      sizeEnd: 0.7,
+      life: [0.45, 0.8],
+      color: 0xc4ebff,
+      colorEnd: 0x3f9ad8,
+      intensity: 1.2,
+      intensityEnd: 0.4,
+      drag: 2.6,
+      gravity: 0.6,
+      spin: [-2, 2],
+      decay: 1.3,
+    },
+  ],
+};
+
+/**
+ * Escarcha al maximo: el cuerpo congelado.
+ *
+ * La cuarta acumulacion no ralentiza, inmoviliza --- y lo hace con un `flat`
+ * de menos la velocidad base, que es la unica forma honesta de llegar a cero
+ * (ver la nota del hielo en `draft.ts`). Esto es su cara: el circulo se cierra
+ * en un disco solido y salen agujas hacia arriba alrededor del cuerpo, que es
+ * lo mas cerca que llega este motor de "su propio cuerpo congelado" sin tocar
+ * el material del personaje.
+ */
+EFFECTS['elem.hielo.sello'] = {
+  ground: [
+    flashRing(0xeafaff, 0.22, 1.4),
+    {
+      shape: GSHAPE.crystal,
+      color: 0x8fe0ff,
+      intensity: 1.15,
+      life: 0.9,
+      size: 0.7,
+      alpha: pop(0.1, 1.4, 0.7),
+      p0: 0.9,
+      p1: 0.3,
+      p2: lin(0.7, 1.3),
+    },
+    {
+      shape: GSHAPE.disc,
+      color: 0x3f8ab4,
+      intensity: 0.8,
+      life: 0.9,
+      size: 0.52,
+      alpha: (t) => 0.42 * (1 - t * 0.5),
+      p0: 0.85,
+      p1: 1,
+      soft: true,
+    },
+  ],
+  bursts: [
+    {
+      // Hacia ARRIBA y pegadas al cuerpo: agujas que lo encierran, no esquirlas
+      // que salen despedidas. `speed` casi nulo con `rise` alto es justo eso.
+      count: 10,
+      layer: SPRITE.shard,
+      ring: 0.34,
+      ringJitter: 0.25,
+      y: 0.1,
+      yJitter: 0.25,
+      speed: [0.02, 0.18],
+      rise: [1.3, 2.4],
+      size: [0.16, 0.3],
+      sizeEnd: 0.85,
+      life: [0.5, 0.85],
+      color: 0xf0fbff,
+      colorEnd: 0x6ab6e4,
+      intensity: 1.35,
+      drag: 4.2,
+      gravity: 0.4,
+      spin: [-1.4, 1.4],
+      decay: 1.2,
+    },
+  ],
+};
+
+/**
+ * Vapor: la reaccion de fuego y hielo sobre un cuerpo.
+ *
+ * Lo que sustituye al `impact.nova` que habia aqui, por cuarta vez en este
+ * fichero y por la misma razon. Un anillo abriendose por el suelo dice que
+ * algo ha caido y ha estallado EN el suelo. El vapor no cae: sube. El dueno
+ * lo midio el 2026-12-10 con su mano puesta (Yesca 2 y Escarcha 1) y lo
+ * describio como "una onda en el suelo", que es exactamente lo que estaba
+ * viendo.
+ *
+ * Lo que SI es cierto de esta reaccion es que escalda en 3,5 m, asi que el
+ * area tiene que leerse. Se lee con la nube, no con el suelo: humo blanco que
+ * sale disparado hacia fuera a ras de cuerpo y sube deprisa, mas un golpe de
+ * vaho caliente en el centro. El radio se ve por donde llega el humo.
+ */
+EFFECTS['rx.vapor'] = {
+  // Vaho y no nieve: se abre deprisa hasta donde escalda y deja ver a través.
+  films: [
+    {
+      film: FILM.puff,
+      count: 9,
+      ring: 0.35,
+      ringJitter: 0.4,
+      y: 0.2,
+      size: [1.7, 2.6],
+      sizeEnd: 1.9,
+      life: [0.6, 1],
+      speed: [4, 8],
+      rise: [0.8, 1.8],
+      drag: 3.2,
+      smoke: 0xe6f2f6,
+      light: 0.95,
+      alpha: 0.3,
+      fadeIn: 0.1,
+    },
+    {
+      film: FILM.puff,
+      count: 2,
+      size: [2, 2.4],
+      sizeEnd: 1.4,
+      life: [0.4, 0.55],
+      rise: [2, 3.4],
+      smoke: 0xffffff,
+      alpha: 0.5,
+      front: 0.4,
+    },
+  ],
+  bursts: [
+    {
+      plain: true,
+      // La nube: ancha, blanca y hacia fuera. `speed` alto con `rise` medio y
+      // mucho `drag` es una bocanada que se abre y se para, que es como se
+      // mueve el vapor; `fadeIn` evita que aparezca de golpe.
+      count: 16,
+      layer: SPRITE.smoke,
+      blend: BLEND_SOFT,
+      ring: 0.4,
+      ringJitter: 0.7,
+      y: 0.6,
+      yJitter: 0.9,
+      speed: [4.5, 9],
+      rise: [1.6, 3.6],
+      size: [1.2, 2.3],
+      sizeEnd: 3.4,
+      life: [0.5, 0.95],
+      color: 0xf2fbff,
+      colorEnd: 0xbcd4e0,
+      intensity: 1,
+      intensityEnd: 0.35,
+      drag: 3.4,
+      gravity: -1.8,
+      spin: [-0.6, 0.6],
+      alpha: 0.55,
+      fadeIn: 0.14,
+      decay: 1,
+    },
+    {
+      // El golpe de vaho del primer instante, pegado al cuerpo y corto.
+      plain: true,
+      count: 8,
+      layer: SPRITE.dust,
+      blend: BLEND_SOFT,
+      ring: 0.2,
+      ringJitter: 0.5,
+      y: 0.9,
+      yJitter: 0.7,
+      speed: [1, 3],
+      rise: [3.5, 6],
+      size: [0.6, 1.2],
+      sizeEnd: 2.2,
+      life: [0.3, 0.55],
+      color: 0xffffff,
+      colorEnd: 0xd8ecf4,
+      intensity: 1.4,
+      intensityEnd: 0.2,
+      drag: 2.8,
+      gravity: -3,
+      alpha: 0.5,
+      fadeIn: 0.1,
+      decay: 1.4,
     },
   ],
 };

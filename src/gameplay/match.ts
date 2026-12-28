@@ -199,6 +199,7 @@ export class MatchModule implements GameModule {
       this.movement.corePositions[site.team] = site.core;
     }
     this.waves.activeTeams = [...teams];
+    this.waves.endsWithLastWave = teams.length === 1;
     this.waves.teamSize = Math.max(
       1,
       ...teams.map((team) => this.setup.players.filter((p) => p.team === team).length),
@@ -211,8 +212,41 @@ export class MatchModule implements GameModule {
     // unit module directly, so a summon marches on the summoner's own site.
     // Difficulty 1: minions do not scale with the wave. A summoner that got
     // stronger creeps as the match went on would compound with its own count.
-    this.movement.onSummon = (defId, pos, siteTeam) =>
-      this.unitModule.spawnEnemy(defId, pos, siteTeam, 1).id;
+    // A summon pays nothing. The owner's rule, and the only one that closes
+    // the loop a summoner otherwise opens: a necromancer that raises three
+    // skeletons every six seconds for a whole wave is an infinite gold mine
+    // standing still, and the correct play against it stops being "kill the
+    // necromancer" and becomes "farm it". Zeroing the bounty here rather than
+    // on the def keeps the skeleton's own entry honest -- `Fuelle de animas`
+    // raises the same creature on the player's side, and that one is not a
+    // creep anybody is paid for either.
+    //
+    // Lo que levanta uno de los TUYOS es tuyo. Sin esto, los nigromantes que
+    // conjura el jugador para defenderse le levantaban esqueletos enemigos en
+    // su propio puesto: medidos el 2026-12-25, unos cinco mil por partida. Y se
+    // van con quien los levantó, cuando se le acaba el minuto.
+    //
+    // Y va por donde va quien lo levanta. Todos nacían con la ruta de la primera
+    // avenida: los de la otra buscaban en ella su punto más cercano, que hasta
+    // media avenida es el cruce de arriba, y subían contra su propia oleada.
+    this.movement.onSummon = (defId, pos, siteTeam, elite, raiser) => {
+      const unit = this.unitModule.spawnEnemy(defId, pos, siteTeam, 1, 0, elite);
+      const rt = runtimeOf(unit.id);
+      if (rt) rt.bounty = { gold: 0, xp: 0 };
+      const from = runtimeOf(raiser.id);
+      if (rt && from) {
+        rt.lane = from.lane;
+        rt.laneIndex = from.laneIndex;
+      }
+      if (rt && from?.allied) {
+        rt.allied = true;
+        rt.summonedAtTick = from.summonedAtTick;
+        rt.expiresAtTick = from.expiresAtTick;
+        unit.faction = raiser.faction;
+        unit.team = raiser.team;
+      }
+      return unit.id;
+    };
 
     // Heroes in slot order, so every machine hands out the same entity ids.
     const players = [...this.setup.players].sort((a, b) => a.slot - b.slot);
@@ -360,6 +394,21 @@ export class MatchModule implements GameModule {
   }
 
   /**
+   * Ends the intermission early, at the player's request.
+   *
+   * Solo only, and that is not a technical limitation: the countdown is the
+   * one number both sides of a 1v1 share, and letting either of them shorten
+   * it would hand the next wave to a rival who was still at the shop.
+   */
+  advanceWave(slot: number): void {
+    if (this.setup.players.length > 1) return;
+    const hero = this.heroOfSlot(slot);
+    if (!hero) return;
+    if (!this.waves.canSkip(hero.team as TeamId)) return;
+    this.waves.skipIntermission();
+  }
+
+  /**
    * A player left. Their hero stops where it is; once every player of a team
    * has left, that team is out, exactly as if its Core had fallen.
    */
@@ -376,8 +425,8 @@ export class MatchModule implements GameModule {
   }
 
   /**
-   * Every wave survived. Solo, that is a win. With rivals still standing, the
-   * team whose Core has taken the fewest hits wins; equal lives is a draw.
+   * Every wave survived. Solo, that is a win, and the wave module only says so
+   * once the last creep is gone. With a rival still standing it is overtime.
    */
   private onAllWavesSurvived(): void {
     const standing = [...this.sites.values()].filter((s) => !s.eliminated);
@@ -391,7 +440,7 @@ export class MatchModule implements GameModule {
     // nothing. Overtime keeps sending waves until one Core falls.
     this.waves.beginSuddenDeath();
     this.ctx.bus.emit('ui:notify', {
-      text: '¡MUERTE SÚBITA! Las oleadas no paran hasta que caiga un Núcleo',
+      text: '¡PRÓRROGA! Cada oleada será el doble de dura que la anterior, hasta que caiga un Núcleo',
       severity: 'danger',
     });
   }

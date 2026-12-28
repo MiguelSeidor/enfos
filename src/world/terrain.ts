@@ -33,6 +33,8 @@ import {
 import { TerrainFieldData } from './field';
 import { emptyOverlay, loadOverlay, SIGHT_BLOCKERS, type MapOverlay } from './overlay';
 import { validateWorld } from './validate';
+import { riverWater } from './water';
+import { waterBodies, type WaterBody } from '@/render/fx';
 import {
   createCliffMaterial,
   createGroundMaterial,
@@ -77,6 +79,7 @@ export class TerrainModule implements GameModule {
   private groundMat!: GroundMaterialResult;
   private cliffMat!: CliffMaterialResult;
   private readonly lanes = new Map<string, Vec2[]>();
+  private scene!: THREE.Scene;
 
   init(ctx: GameContext): void {
     this.field = new TerrainFieldData(ctx.match.seed);
@@ -104,6 +107,8 @@ export class TerrainModule implements GameModule {
     this.cliffs.castShadow = true;
     this.cliffs.matrixAutoUpdate = false;
     ctx.scene.add(this.cliffs);
+    this.scene = ctx.scene;
+    this.fillRiver();
 
     // The authored overlay arrives asynchronously and is normally absent. When
     // it is present the field is re-derived and the meshes rebuilt — a beat
@@ -372,6 +377,25 @@ export class TerrainModule implements GameModule {
     return geo;
   }
 
+  private river: { mesh: THREE.Mesh; bodies: WaterBody[] } | null = null;
+
+  private fillRiver(): void {
+    this.drainRiver();
+    this.river = riverWater(this.field);
+    if (!this.river) return;
+    this.scene.add(this.river.mesh);
+    waterBodies.push(...this.river.bodies);
+  }
+
+  private drainRiver(): void {
+    if (!this.river) return;
+    this.river.mesh.geometry.dispose();
+    (this.river.mesh.material as THREE.Material).dispose();
+    this.river.mesh.removeFromParent();
+    for (const body of this.river.bodies) waterBodies.splice(waterBodies.indexOf(body), 1);
+    this.river = null;
+  }
+
   /**
    * Re-derives the field from an overlay and rebuilds both meshes.
    *
@@ -393,6 +417,7 @@ export class TerrainModule implements GameModule {
 
     // The splat control map is baked from the field, so it is stale now too.
     this.groundMat.refresh(this.field);
+    this.fillRiver();
   }
 
   // ── Service ────────────────────────────────────────────────────────────────
@@ -457,6 +482,7 @@ export class TerrainModule implements GameModule {
   }
 
   dispose(): void {
+    this.drainRiver();
     this.ground.geometry.dispose();
     this.cliffs.geometry.dispose();
     this.groundMat.dispose();

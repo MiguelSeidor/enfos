@@ -34,7 +34,9 @@ import {
   type UnitService,
 } from '@/core/services';
 import { angleTo, dist, dist2, rotateToward } from '@/core/mathx';
-import { MAP_HALF } from '@/world/layout';
+import { MAP_HALF, MAX_CLIMB } from '@/world/layout';
+import { solidHit } from '@/world/field';
+import { nearestFooting } from './footing';
 import { isFrozen, runtimeOf, type UnitRuntime } from './units';
 import { SUMMON_CAP } from './waves';
 import { PathFinder } from './pathfinding';
@@ -46,22 +48,30 @@ const AI_BUCKETS = 5;
 const AGGRO_RANGE = 11;
 /** Distance at which a lane waypoint counts as reached. */
 const WAYPOINT_EPS = 2.4;
+/** Cuánto se puede apartar un héroe de su ruta, en metros, antes de hacerle otra. */
+const STRAY = 3;
+/** Un punto de ruta a más de esto está lejos. Ver `nextRouteStep`. */
+const FAR_LEG = 12;
+/**
+ * Cuántos rodeos se calculan como mucho en un tick.
+ *
+ * Un A* cuesta lo que cuesta y en el tramo final hay trescientos cuerpos en el
+ * campo. Cuatro por tick son ciento veinte por segundo, de sobra para los
+ * pocos que se atascan a la vez, y quien no entra en el cupo lo vuelve a
+ * pedir al tick siguiente: lo único que pierde es una fracción de segundo.
+ */
+const DETOURS_PER_TICK = 4;
 /** Separation strength; high enough to stop stacking, low enough not to jitter. */
 const SEPARATION = 5.2;
 /**
- * Steepest gradient a unit may climb, as rise over run.
+ * Steepest gradient a unit may climb.
  *
- * This has to be a *slope*, not a rise-per-step. The first attempt capped the
- * absolute height gained between two consecutive positions, which sounds
- * equivalent and is not: at 6.6 m/s on a 30 Hz tick a step is only 0.22 m long,
- * and a three-terrace wall interpolated across one 4 m cell climbs about 0.43 m
- * in that distance — comfortably under any sane per-step cap. Units simply
- * walked up cliffs in small increments.
- *
- * 0.55 (~29°) passes the authored ramps, which rise one terrace over 36 m
- * (0.07), and rejects a terrace edge, which rises 2.6 m over roughly a metre.
+ * Authored in `@/world/layout` as `MAX_CLIMB`, no longer here: el terreno
+ * necesita el mismo número para sellar las casillas sin salida, y dos copias
+ * del mismo número en dos módulos es la forma de que un pozo sin salida pase
+ * la validación. Ver el comentario de `MAX_CLIMB`.
  */
-const MAX_SLOPE = 0.55;
+const MAX_SLOPE = MAX_CLIMB;
 
 /**
  * How far an attack-moving hero looks for something to fight.
@@ -91,6 +101,8 @@ export class MovementModule implements GameModule {
   private bucket = 0;
   private readonly neighbours: number[] = [];
   private paths!: PathFinder;
+  /** Presupuesto de rodeos que queda en este tick. Ver `DETOURS_PER_TICK`. */
+  private detoursLeft = DETOURS_PER_TICK;
   /**
    * The route the hero is currently walking, and the order it was planned for.
    *
@@ -103,6 +115,8 @@ export class MovementModule implements GameModule {
     number,
     {
       goal: Vec2;
+      /** Desde dónde se hizo: el principio del primer tramo. */
+      start: Vec2;
       waypoints: Vec2[];
       index: number;
       /** Consecutive ticks with no meaningful progress. */
@@ -112,6 +126,8 @@ export class MovementModule implements GameModule {
       lastZ: number;
       /** Replans already attempted for this order; caps the retry loop. */
       retries: number;
+      /** El primer punto está fuera de un rincón y para llegar hay que trepar. */
+      climb?: boolean;
     }
   >();
   /**
@@ -127,7 +143,9 @@ export class MovementModule implements GameModule {
    * order 200 and this module at 300, so the service is reachable, but spawning
    * needs the *match's* wave bookkeeping too — which only the match module has.
    */
-  onSummon: ((defId: string, pos: Vec2, siteTeam: TeamId) => EntityId | null) | null = null;
+  onSummon:
+    | ((defId: string, pos: Vec2, siteTeam: TeamId, elite: number, raiser: UnitState) => EntityId | null)
+    | null = null;
 
   private ctx!: GameContext;
 
@@ -138,6 +156,7 @@ export class MovementModule implements GameModule {
     // Clearance is a little under a hero's radius: enough to keep routes off
     // terrace lips, not so much that it refuses the lane's narrowest neck.
     this.paths = new PathFinder(this.terrain, MAP_HALF, MAX_SLOPE, 0.7);
+    this.paths.survey();
     // Combat arrives through bind(): it registers at order 400 and this module
     // runs at 300, so requesting its service here would fail during init.
   }
@@ -167,6 +186,7 @@ export class MovementModule implements GameModule {
 
   fixedUpdate(step: number): void {
     this.bucket = (this.bucket + 1) % AI_BUCKETS;
+    this.detoursLeft = DETOURS_PER_TICK;
     // The simulation clock, not a counter of our own. Combat stamps stun expiry
     // with `ctx.clock.tick`, and a local counter starts at zero whenever this
     // module does — the two drifted apart and no stun ever appeared to expire
@@ -178,6 +198,15 @@ export class MovementModule implements GameModule {
       const runtime = runtimeOf(unit.id);
       if (!runtime) continue;
       runtime.age += step;
+
+      // Fuera del edificio, si alguien ha acabado dentro.
+      //
+      // `canStand` ya no deja entrar, pero un cuerpo puede aparecer dentro
+      // igualmente: un esqueleto levantado junto a la columna, un empujón de
+      // la separación, un retroceso. Se le saca andando --- como mucho lo que
+      // daría un paso suyo por tick --- y no de un tirón: un salto aquí sería
+      // la misma mentira que el que acabo de quitar más abajo.
+      this.evictSolid(unit, step);
 
       // Stun: no movement, no orders, no attacks. Checked before anything else
       // so a stunned unit is genuinely inert rather than merely slowed.
@@ -239,32 +268,181 @@ export class MovementModule implements GameModule {
       if (alive.length >= maxAlive) return;
 
       const room = Math.min(Math.round(traits.summons.count * scale), maxAlive - alive.length);
+      // The brood inherits its raiser's rank, capped at elite.
+      //
+      // The owner's rule: an elite raises elites, and so does a super-elite.
+      // Not because a super-elite's brood would be unfair -- it would -- but
+      // because the rank marks the BODY, and a swarm of super-elite skeletons
+      // around one necromancer reads as a boss fight the wave never announced.
+      const rank = (runtime.elite ?? 0) > 0 ? 1 : 0;
       for (let i = 0; i < room; i++) {
         const a = (i / room) * Math.PI * 2 + runtime.age;
         const id = this.onSummon?.(
           traits.summons.defId,
-          { x: unit.pos.x + cos(a) * 1.8, z: unit.pos.z + sin(a) * 1.8 },
+          this.summonSpot(unit, a),
           runtime.siteTeam,
+          rank,
+          unit,
         );
         if (id !== undefined && id !== null) alive.push(id);
       }
     }
   }
 
+  /**
+   * Somewhere beside the summoner a body can actually stand.
+   *
+   * The old line put the minion at a fixed 1.8 m on a fixed angle and trusted
+   * the ground to be there. On a terraced map it often is not: a necromancer
+   * fighting with its back to a lip drops a skeleton on the far side of it,
+   * `canStand` then refuses every step the skeleton could take in any
+   * direction, and it stands on that rock until the match ends. That is the
+   * creature the owner photographed.
+   *
+   * Six angles at three radii, nearest ring first, and the summoner's own
+   * footing as the last resort -- a minion standing inside its raiser is
+   * pushed out by separation on the next tick, which is a visible second of
+   * overlap and an infinitely better outcome than a statue.
+   */
+  private summonSpot(host: UnitState, angle: number): Vec2 {
+    for (const r of [1.8, 1.2, 0.7]) {
+      for (let k = 0; k < 6; k++) {
+        const a = angle + (k * Math.PI) / 3;
+        const x = host.pos.x + cos(a) * r;
+        const z = host.pos.z + sin(a) * r;
+        if (this.canStand(host, x, z)) return { x, z };
+      }
+    }
+    return { x: host.pos.x, z: host.pos.z };
+  }
+
+  /**
+   * A un monstruo que lleva segundo y medio estampado contra algo se le busca
+   * un rodeo. NO se le teletransporta.
+   *
+   * Lo que había aquí antes era un salto: a los tres segundos el cuerpo
+   * aparecía en el punto de su carril al que estaba yendo. Lo escribí para
+   * que un esqueleto levantado al otro lado de un escalón no se quedara de
+   * estatua, y resultó ser un agujero por el que se cuela la partida entera.
+   * Medido el 2026-12-10 con cuerpos sembrados alrededor de los edificios: 48
+   * saltos de entre 41 y 76 metros, y LOS 48 acercaban al monstruo al núcleo.
+   * Es decir, cualquier bicho al que el jugador le corte el paso con su
+   * cuerpo o con una pared espera tres segundos y aparece detrás de él. Eso
+   * es exactamente lo que el dueño fotografió: "se estampan, insisten tres o
+   * cuatro segundos, desaparecen de mi vista y llegan al núcleo".
+   *
+   * Ahora se le calcula una ruta de verdad con el mismo A* que usan los
+   * héroes --- que respeta las mismas pendientes y los mismos edificios que
+   * `canStand` --- y la recorre andando. Si el A* no encuentra nada, el
+   * monstruo se queda donde está, a la vista, que es la respuesta honesta: un
+   * cuerpo encerrado es un fallo del mapa y el validador del terreno es quien
+   * tiene que cazarlo.
+   *
+   * Sólo hostiles. Un aliado conjurado que no se mueve suele ser una decisión
+   * del jugador: le dijeron que se quedara, o ya ha llegado.
+   *
+   * Segundo y medio en vez de tres: ahora que la salida es andando y no un
+   * salto, reaccionar antes no tiene coste visible. El presupuesto de
+   * búsquedas por tick lo pone `DETOURS_PER_TICK`, porque un A* por cuerpo y
+   * por tick en una oleada de trescientos sí se notaría en el fotograma.
+   */
+  private watchStuck(unit: UnitState, rt: UnitRuntime, fromX: number, fromZ: number, step: number): void {
+    if (rt.allied) return;
+    const moved = hypot(unit.pos.x - fromX, unit.pos.z - fromZ);
+    if (moved >= unit.stats.moveSpeed * step * 0.25) {
+      rt.stuckFor = 0;
+      return;
+    }
+    rt.stuckFor = (rt.stuckFor ?? 0) + step;
+    if (rt.stuckFor < 1.5) return;
+
+    if (this.detoursLeft <= 0) return;
+    rt.stuckFor = 0;
+
+    // Iba detrás de alguien y hay un escalón en medio: lo deja estar y sigue su
+    // camino. El rodeo de aquí abajo sólo lo recorre quien va por el carril, y
+    // éste iba derecho a por lo que veía: se quedaba empujando la piedra hasta
+    // que el otro se moviera. En la última oleada, con el héroe quieto en su
+    // puesto, eso era una partida que no terminaba nunca.
+    const prey = unit.targetId === null ? undefined : this.units.get(unit.targetId);
+    if (prey?.alive && !this.paths.clear(unit.pos, prey.pos, unit.radius)) {
+      rt.ignore = prey.id;
+      rt.taunt = undefined;
+      unit.targetId = null;
+    }
+
+    // El punto de carril al que iba, y si desde donde está no hay forma de
+    // llegar a ése, los tres siguientes. Un cuerpo empujado lejos del carril
+    // --- o levantado a mano por una prueba --- puede tener delante un punto
+    // al que de verdad no se puede ir desde ahí, y rendirse en el primero
+    // sería dejarlo de estatua teniendo el resto del carril disponible.
+    const lane = rt.lane;
+    const metas: Vec2[] = [];
+    for (let k = 0; k < 4 && rt.laneIndex + k < lane.length; k++) {
+      metas.push(lane[rt.laneIndex + k]!);
+    }
+    const core = this.corePositions[rt.siteTeam];
+    if (core) metas.push(core);
+
+    // El presupuesto se gasta por BÚSQUEDA, no por cuerpo: lo que cuesta es
+    // el A*, y un cuerpo al que le fallan cuatro metas ha costado cuatro.
+    for (const meta of metas) {
+      if (this.detoursLeft <= 0) break;
+      this.detoursLeft--;
+      const route = this.paths.find(unit.pos, meta, unit.radius, true);
+      if (route.length > 0 && this.paths.clear(unit.pos, route[0]!, unit.radius)) {
+        rt.detour = route;
+        rt.climb = undefined;
+        return;
+      }
+    }
+    // Ha caído en un hoyo del que no se sale andando: trepa hasta la casilla
+    // buena más cercana, como hace el héroe. Son ocho búsquedas: una por tic.
+    const out = this.paths.rescue(unit.pos, metas[0] ?? unit.pos, unit.radius);
+    this.detoursLeft = 0;
+    rt.detour = out.length > 0 ? out : undefined;
+    rt.climb = out.length > 0 ? true : undefined;
+  }
+
   // ── Targeting ──────────────────────────────────────────────────────────────
 
   private acquireTarget(unit: UnitState, behavior: string): void {
+    // Un reclamo manda sobre todo lo demás, también sobre los que van directos
+    // al Núcleo: si no, el grito de Bulwark duraba lo que tardaba en pasar por
+    // aquí el siguiente turno, un tercio de segundo.
+    const runtime = runtimeOf(unit.id);
+    if (runtime?.taunt) {
+      const who = this.ctx.clock.tick < runtime.taunt.until ? this.units.get(runtime.taunt.by) : undefined;
+      if (who?.alive) {
+        unit.targetId = who.id;
+        return;
+      }
+      runtime.taunt = undefined;
+    }
+
     // Siege units are Core-focused by design: they walk past heroes entirely,
     // which is what makes them a threat the players must actively intercept.
     if (behavior === 'siege') {
       const blocker = this.combat.nearestHostile(unit, unit.stats.attackRange + 2);
-      unit.targetId = blocker?.id ?? null;
+      unit.targetId = this.reachable(unit, runtime, blocker);
       return;
     }
 
     const range = behavior === 'hunter' ? AGGRO_RANGE * 1.6 : AGGRO_RANGE;
     const found = this.combat.nearestHostile(unit, Math.max(range, unit.stats.attackRange + 1));
-    unit.targetId = found?.id ?? null;
+    unit.targetId = this.reachable(unit, runtime, found);
+  }
+
+  /** El que ha encontrado, salvo que sea uno al que ya vio que no se llega. */
+  private reachable(unit: UnitState, rt: UnitRuntime | undefined, found: UnitState | null): EntityId | null {
+    if (!found || !rt || rt.ignore === undefined) return found?.id ?? null;
+    if (rt.ignore === found.id) {
+      const reach = unit.stats.attackRange + unit.radius + found.radius;
+      const near = dist2(unit.pos, found.pos) <= reach * reach;
+      if (!near && !this.paths.clear(unit.pos, found.pos, unit.radius)) return null;
+    }
+    rt.ignore = undefined;
+    return found.id;
   }
 
   // ── Enemy stepping ─────────────────────────────────────────────────────────
@@ -287,6 +465,7 @@ export class MovementModule implements GameModule {
       holdAt = behavior === 'skirmisher' ? reach * 0.85 : reach * 0.6;
       goal = target.pos;
     } else if (runtime.allied && runtime.holding) {
+      runtime.stuckFor = 0;
       // Rooted: it still swings at whatever walks into reach, because combat
       // acquires and resolves on its own, but it takes not one step to find a
       // fight. That is the whole point of telling a pack to hold a gate.
@@ -308,18 +487,24 @@ export class MovementModule implements GameModule {
     }
 
     if (!goal) {
+      runtime.stuckFor = 0;
       this.decelerate(unit, step);
       return;
     }
 
     const d = dist(unit.pos, goal);
     if (d <= holdAt) {
+      // Standing still on purpose: in reach of what it came to kill.
+      runtime.stuckFor = 0;
       this.decelerate(unit, step);
       this.face(unit, goal, step);
       return;
     }
 
+    const fromX = unit.pos.x;
+    const fromZ = unit.pos.z;
     this.seek(unit, goal, step);
+    this.watchStuck(unit, runtime, fromX, fromZ, step);
   }
 
   /**
@@ -352,9 +537,34 @@ export class MovementModule implements GameModule {
     // could not stand on those waypoints, never advanced past them, and so
     // milled around four metres from the Core forever with the lives bar
     // untouched: a wave that cannot lose the game is not a wave.
-    if (dist2(unit.pos, core) < CORE_LEAK_RANGE * CORE_LEAK_RANGE) {
+    // Más el radio del propio cuerpo.
+    //
+    // Desde que los edificios paran por el disco y no por la celda, un cuerpo
+    // no puede acercar su CENTRO al núcleo más que el radio sólido más el
+    // suyo. Un General mide 2,47 de radio: con una distancia fija de 6,5 se
+    // quedaría dando vueltas alrededor del núcleo sin llegar nunca, que es la
+    // misma oleada-que-no-puede-perder que cuenta la nota de abajo.
+    const leak = CORE_LEAK_RANGE + unit.radius;
+    if (dist2(unit.pos, core) < leak * leak) {
       this.onLeak?.(unit);
       return null;
+    }
+
+    // El rodeo manda mientras dure.
+    //
+    // Lo pone `watchStuck` cuando el cuerpo lleva segundo y medio sin avanzar,
+    // y es una ruta de verdad calculada con el mismo A* que usan los héroes.
+    // Se recorre punto a punto y se tira en cuanto se acaba: a partir de ahí
+    // el carril vuelve a mandar, que es lo que define por dónde va la oleada.
+    const detour = rt.detour;
+    if (detour && detour.length > 0) {
+      const near = rt.climb ? 0.5 : WAYPOINT_EPS;
+      while (detour.length > 0 && dist2(unit.pos, detour[0]!) < near * near) {
+        detour.shift();
+        rt.climb = undefined;
+      }
+      if (detour.length > 0) return detour[0]!;
+      rt.detour = undefined;
     }
 
     const lane = rt.lane;
@@ -373,7 +583,11 @@ export class MovementModule implements GameModule {
   // ── Hero stepping ──────────────────────────────────────────────────────────
 
   /** Heroes are driven by orders, not AI; this only integrates their motion. */
+  /** El héroe que sale de un rincón y puede subir lo que normalmente no. Ver `rescue`. */
+  private climber: number | null = null;
+
   private stepHero(hero: UnitState, step: number): void {
+    this.climber = null;
     const order = heroOrders.get(hero.id);
     if (order?.kind === 'attack') {
       const target = this.units.get(order.targetId);
@@ -418,6 +632,7 @@ export class MovementModule implements GameModule {
       }
 
       hero.targetId = null;
+      this.settle(hero, order);
       if (dist(hero.pos, order.pos) < 1.2) {
         heroOrders.delete(hero.id);
         this.routes.delete(hero.id);
@@ -429,6 +644,7 @@ export class MovementModule implements GameModule {
     }
 
     if (order?.kind === 'move') {
+      this.settle(hero, order);
       if (dist(hero.pos, order.pos) < 1.2) {
         heroOrders.delete(hero.id);
         this.routes.delete(hero.id);
@@ -457,6 +673,14 @@ export class MovementModule implements GameModule {
     if (found) this.face(hero, found.pos, step);
   }
 
+  /** Quien pincha donde no se puede estar quiere ir al pie. Se mira una vez por orden. */
+  private settle(hero: UnitState, order: { pos: Vec2 }): void {
+    const goal = this.routes.get(hero.id)?.goal;
+    if (goal && goal.x === order.pos.x && goal.z === order.pos.z) return;
+    if (this.paths.clear(hero.pos, order.pos, hero.radius)) return;
+    order.pos = this.paths.nearest(order.pos, hero.radius);
+  }
+
   /**
    * The point the hero should steer at right now, given a move order.
    *
@@ -467,6 +691,7 @@ export class MovementModule implements GameModule {
    */
   private nextRouteStep(hero: UnitState, goal: Vec2): Vec2 {
     let route = this.routes.get(hero.id);
+    const leg = route?.waypoints[route.index];
 
     // Stall detection. A plan can be valid and still not be walkable in
     // practice — a creep pack blocking a neck, or a corner the disc cannot
@@ -484,14 +709,21 @@ export class MovementModule implements GameModule {
       route.lastZ = hero.pos.z;
       // ~0.5 s at 30 Hz. Long enough not to fire on a single blocked tick.
       stalled = route.stalled > 15;
+      // Con camino libre por delante lo que estorba son los cuerpos, y a través
+      // de una horda se empuja: darlo por perdido a los dos segundos dejaba al
+      // héroe parado en medio. Hasta cinco.
+      if (stalled && route.stalled < 150 && leg && dist(hero.pos, leg) > FAR_LEG) {
+        stalled = !this.paths.clear(hero.pos, leg, hero.radius);
+      }
     }
 
     const stale =
       route === undefined ||
       dist2(route.goal, goal) > 1 ||
-      // Off-route: the current leg is more than a few metres away.
-      (route.index < route.waypoints.length &&
-        dist(hero.pos, route.waypoints[route.index]!) > 12) ||
+      // Off-route: shoved, dashed or dragged away from the leg being walked. The
+      // distance is to the leg, not to its end: measured to the end, every leg
+      // longer than twelve metres was planned again on every single tick.
+      (leg !== undefined && strayed(hero.pos, route.waypoints[route.index - 1] ?? route.start, leg) > STRAY) ||
       stalled;
 
     if (stale) {
@@ -505,24 +737,26 @@ export class MovementModule implements GameModule {
         return { x: hero.pos.x, z: hero.pos.z };
       }
 
-      const waypoints = this.paths.find(hero.pos, goal);
-      // The planner works on a 2 m grid, so the last node is up to a node away
-      // from where the player actually clicked. Append the true goal when it is
-      // reachable from that node, or the hero stops short of its own order.
-      if (waypoints.length > 0) {
-        const last = waypoints[waypoints.length - 1]!;
-        if (dist(last, goal) > 0.5 && this.canStand(hero, goal.x, goal.z)) {
-          waypoints.push({ x: goal.x, z: goal.z });
-        }
+      const spot = { x: goal.x, z: goal.z };
+      let waypoints = this.paths.to(hero.pos, spot, hero.radius, stalled);
+      let climb = false;
+      if (stalled && !(waypoints[0] && this.paths.clear(hero.pos, waypoints[0], hero.radius))) {
+        const out = this.paths.rescue(hero.pos, spot, hero.radius);
+        climb = out.length > 0;
+        if (climb) waypoints = this.paths.reaching(spot, hero.radius, out);
       }
+      // La de quien se ha quedado parado va casilla a casilla, que es la segura.
+      if (!stalled) waypoints = this.paths.straighten(hero.pos, waypoints, hero.radius);
       route = {
-        goal: { x: goal.x, z: goal.z },
+        goal: spot,
+        start: { x: hero.pos.x, z: hero.pos.z },
         waypoints,
         index: 0,
         stalled: 0,
         lastX: hero.pos.x,
         lastZ: hero.pos.z,
         retries,
+        climb,
       };
       this.routes.set(hero.id, route);
     }
@@ -530,16 +764,32 @@ export class MovementModule implements GameModule {
     // Advance past every waypoint already reached. A loop, not an `if`: the
     // simplifier leaves long legs and short ones, and a fast hero can clear
     // more than one short leg in a single tick.
-    while (
-      route!.index < route!.waypoints.length &&
-      dist(hero.pos, route!.waypoints[route!.index]!) < WAYPOINT_EPS
-    ) {
+    //
+    // La esquina se ataja sólo si desde aquí se puede ir recto a lo siguiente.
+    // Si no, se llega hasta el punto: atajando siempre, el héroe se quedaba
+    // contra el escalón que la ruta rodeaba, se paraba solo a los dos segundos
+    // y la orden se perdía. Pasaba junto al puesto de abajo y en la fuente.
+    while (route!.index < route!.waypoints.length) {
+      const left = dist(hero.pos, route!.waypoints[route!.index]!);
+      if (left >= WAYPOINT_EPS) break;
+      const next = route!.waypoints[route!.index + 1] ?? goal;
+      if (left > 0.5 && !this.paths.clear(hero.pos, next, hero.radius)) break;
       route!.index++;
     }
 
+    if (route!.climb && route!.index === 0) this.climber = hero.id;
+
     // Route exhausted (or empty because the goal was already this node): steer
     // at the order itself and let the arrival check end the order.
-    if (route!.index >= route!.waypoints.length) return goal;
+    if (route!.index >= route!.waypoints.length) {
+      const chasing = heroOrders.get(hero.id)?.kind === 'attack';
+      if (chasing || route!.waypoints.length === 0 || this.paths.clear(hero.pos, goal, hero.radius)) return goal;
+      // Hasta aquí se llega; lo que falta es un escalón que no se sube. Se acaba
+      // la orden en vez de andar dos segundos contra la piedra.
+      heroOrders.delete(hero.id);
+      this.routes.delete(hero.id);
+      return { x: hero.pos.x, z: hero.pos.z };
+    }
     return route!.waypoints[route!.index]!;
   }
 
@@ -598,13 +848,45 @@ export class MovementModule implements GameModule {
     if (this.canStand(unit, nx, nz)) {
       unit.pos.x = nx;
       unit.pos.z = nz;
+    } else if (unit.kind === UnitKind.Hero && this.skirt(unit, nx, nz)) {
+      // Ya se ha movido.
     } else if (this.canStand(unit, nx, unit.pos.z)) {
       unit.pos.x = nx;
     } else if (this.canStand(unit, unit.pos.x, nz)) {
       unit.pos.z = nz;
     }
 
-    this.face(unit, goal, step);
+    // A quien va a donde ya está no se le gira hacia ninguna parte.
+    if (dx !== 0 || dz !== 0) this.face(unit, goal, step);
+  }
+
+  /**
+   * El héroe que roza un edificio resbala por la pared, que es redonda. Paso a
+   * paso por los ejes no se rodea un círculo: se quedaba medio segundo parado
+   * contra el Núcleo.
+   */
+  private skirt(hero: UnitState, nx: number, nz: number): boolean {
+    const wall = solidHit(nx, nz, hero.radius);
+    if (!wall) return false;
+    const ox = hero.pos.x - wall.cx;
+    const oz = hero.pos.z - wall.cz;
+    const from = hypot(ox, oz);
+    if (from < 1e-4) return false;
+    const mx = nx - hero.pos.x;
+    const mz = nz - hero.pos.z;
+    const side = oz * mx - ox * mz >= 0 ? 1 : -1;
+    const run = hypot(mx, mz);
+    // Por la tangente, y luego a la distancia justa de la pared.
+    let x = ox + (oz / from) * side * run;
+    let z = oz - (ox / from) * side * run;
+    const reach = Math.max(from, wall.depth + hypot(nx - wall.cx, nz - wall.cz)) + 1e-3;
+    const now = hypot(x, z);
+    x = wall.cx + (x / now) * reach;
+    z = wall.cz + (z / now) * reach;
+    if (!this.canStand(hero, x, z)) return false;
+    hero.pos.x = x;
+    hero.pos.z = z;
+    return true;
   }
 
   /**
@@ -619,14 +901,83 @@ export class MovementModule implements GameModule {
   private canStand(unit: UnitState, x: number, z: number): boolean {
     if (!this.terrain.isWalkable(x, z)) return false;
 
+    // Los edificios, por el disco y no por la celda.
+    //
+    // `isWalkable` ya mira si el punto está dentro de un sólido, pero lo hace
+    // sobre una rejilla de 4 m: una celda cuyo centro cae fuera del círculo
+    // cuenta entera como pisable aunque medio edificio esté dentro. Medido el
+    // 2026-12-10: con cuerpos sembrados alrededor de los edificios, 22 de 48
+    // acabaron DENTRO del núcleo, de una tienda o de la fuente, y en una
+    // oleada corriente también se metía alguno. Un cuerpo dentro de la columna
+    // de piedra es un cuerpo que el jugador deja de ver, que es justo lo que
+    // el dueño fotografió.
+    //
+    // Quien ya está dentro no queda encerrado: se le deja todo paso que le
+    // saque, y sólo ése. Prohibírselo todo convertiría el bug en una estatua.
+    const here = solidHit(unit.pos.x, unit.pos.z, unit.radius);
+    const there = solidHit(x, z, unit.radius);
+    if (there && (!here || there.depth >= here.depth)) return false;
+
     const dx = x - unit.pos.x;
     const dz = z - unit.pos.z;
     const run = hypot(dx, dz);
     if (run < 1e-4) return true;
 
+    if (this.climber === unit.id || runtimeOf(unit.id)?.climb) return true;
+
     const rise = this.terrain.heightAt(x, z) - this.terrain.heightAt(unit.pos.x, unit.pos.z);
     // Climbing is limited; dropping is not — falling off a ledge is allowed.
     return rise / run <= MAX_SLOPE;
+  }
+
+  /**
+   * Empuja hacia fuera a un cuerpo que ha acabado dentro de un edificio.
+   *
+   * Radialmente desde el centro del edificio, a su propia velocidad y nunca
+   * más de medio metro por tick: desde fuera se ve a la criatura salir
+   * andando de la piedra, que es feo pero honesto, en vez de aparecer de
+   * golpe al otro lado.
+   */
+  private evictSolid(unit: UnitState, step: number): void {
+    const hit = solidHit(unit.pos.x, unit.pos.z, unit.radius);
+    if (!hit) {
+      this.evictRock(unit, step);
+      return;
+    }
+    let dx = unit.pos.x - hit.cx;
+    let dz = unit.pos.z - hit.cz;
+    const len = hypot(dx, dz);
+    if (len < 1e-4) {
+      // Justo en el centro: no hay dirección hacia fuera, así que se elige
+      // una fija. Pasa una vez entre nunca y jamás, y sin esto sería una
+      // división por cero.
+      dx = 1;
+      dz = 0;
+    } else {
+      dx /= len;
+      dz /= len;
+    }
+    const push = Math.min(hit.depth, Math.max(0.1, unit.stats.moveSpeed * step), 0.5);
+    unit.pos.x += dx * push;
+    unit.pos.z += dz * push;
+  }
+
+  /**
+   * Lo mismo para quien ha acabado dentro de un risco: un gancho que lo
+   * arrastraba por encima y se ha soltado a medio camino, por ejemplo. Ahí
+   * dentro `canStand` le niega todos los pasos, así que sin esto se quedaba de
+   * estatua hasta el final, donde nadie lo alcanza.
+   */
+  private evictRock(unit: UnitState, step: number): void {
+    if (unit.kind === UnitKind.Hero || this.terrain.isWalkable(unit.pos.x, unit.pos.z)) return;
+    const out = nearestFooting(this.terrain, unit.pos, unit.radius);
+    const dx = out.x - unit.pos.x;
+    const dz = out.z - unit.pos.z;
+    const len = hypot(dx, dz);
+    if (len < 1e-4) return;
+    const push = Math.min(len, Math.max(0.1, unit.stats.moveSpeed * step), 0.5);
+    unit.pos.x += (dx / len) * push;
+    unit.pos.z += (dz / len) * push;
   }
 
   private decelerate(unit: UnitState, step: number): void {
@@ -638,6 +989,15 @@ export class MovementModule implements GameModule {
     unit.facing = rotateToward(unit.facing, angleTo(unit.pos, at), 9 * step);
   }
 
+}
+
+/** Lo que hay de un sitio al tramo de `a` a `b`. */
+function strayed(at: Vec2, a: Vec2, b: Vec2): number {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const len2 = dx * dx + dz * dz;
+  const t = len2 < 1e-6 ? 0 : Math.max(0, Math.min(1, ((at.x - a.x) * dx + (at.z - a.z) * dz) / len2));
+  return hypot(at.x - (a.x + dx * t), at.z - (a.z + dz * t));
 }
 
 // ── Hero order queue ─────────────────────────────────────────────────────────

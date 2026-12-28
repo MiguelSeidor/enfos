@@ -20,10 +20,23 @@
 
 import * as THREE from 'three';
 import { visualRng } from '@/core/rng';
-import { SPRITE_COUNT } from './sprites';
+import { GROUND_HEIGHT } from './ground';
+import type { FilmSystem } from './films';
+import { SPRITE, SPRITE_COUNT, type HeightFieldTexture } from './sprites';
 
 export const BLEND_GLOW = 0;
 export const BLEND_SOFT = 1;
+
+/**
+ * Interruptor de medición, SOLO para `tools/congelacion-check.mjs --sinArreglo`.
+ *
+ * Puesto a `true` devuelve el `acquire` de antes, el que barría el anillo
+ * entero buscando un hueco. Existe para poder poner un número al "antes" y al
+ * "después" en vez de fiarme de la memoria. En una partida siempre es `false`.
+ */
+const MEDIR_SIN_ARREGLO =
+  typeof window !== 'undefined' &&
+  (window as unknown as { __SIN_ARREGLO__?: boolean }).__SIN_ARREGLO__ === true;
 
 const VERT = /* glsl */ `
 attribute vec3 iPos;
@@ -36,6 +49,10 @@ varying vec2 vUv;
 varying vec3 vColor;
 varying float vAlpha;
 varying float vLayer;
+varying float vAbove;
+
+uniform vec2 uMelt;   // x: metros de fundido por metro de tamaño; y: cuánto se alza
+${GROUND_HEIGHT}
 
 void main() {
   vUv = uv;
@@ -72,7 +89,12 @@ void main() {
     }
   }
 
-  vec3 world = iPos + (right * p.x + up * p.y) * iParams.x;
+  vec3 at = iPos;
+  // Una nube a ras de suelo enseñaba media: la otra mitad quedaba enterrada.
+  // Se alza lo justo para apoyarse en él.
+  at.y += max(0.0, uMelt.y * iParams.x - (at.y - heightAt(at.xz)));
+  vec3 world = at + (right * p.x + up * p.y) * iParams.x;
+  vAbove = (world.y - heightAt(world.xz)) / max(1e-4, uMelt.x * iParams.x);
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }
 `;
@@ -85,10 +107,12 @@ varying vec2 vUv;
 varying vec3 vColor;
 varying float vAlpha;
 varying float vLayer;
+varying float vAbove;
 
 void main() {
   vec4 t = texture(uAtlas, vec3(vUv, vLayer));
-  float a = t.a * vAlpha;
+  // Y donde lo toca se funde con él, en vez de cortarse en línea recta.
+  float a = t.a * vAlpha * smoothstep(0.0, 1.0, vAbove);
   if (a < 0.004) discard;
   gl_FragColor = vec4(vColor * t.rgb, a);
 }
@@ -111,6 +135,8 @@ export class QuadBatch {
     atlas: THREE.DataArrayTexture,
     blending: THREE.Blending,
     renderOrder: number,
+    height: HeightFieldTexture,
+    melt: [number, number],
   ) {
     const base = new THREE.PlaneGeometry(1, 1);
     const geometry = new THREE.InstancedBufferGeometry();
@@ -145,7 +171,14 @@ export class QuadBatch {
     this.geometry = geometry;
 
     const material = new THREE.ShaderMaterial({
-      uniforms: { uAtlas: { value: atlas } },
+      uniforms: {
+        uAtlas: { value: atlas },
+        uMelt: { value: new THREE.Vector2(melt[0], melt[1]) },
+        uHeight: { value: height.texture },
+        uHeightMin: { value: height.min },
+        uHeightSize: { value: height.size },
+        uHeightRange: { value: height.range },
+      },
       vertexShader: VERT,
       fragmentShader: FRAG,
       transparent: true,
@@ -359,6 +392,11 @@ export interface BurstSpec {
    * strand the gather short of the point it is supposed to converge on.
    */
   converge?: boolean;
+  /**
+   * Sólo se dibuja cuando no hay películas (calidad baja, o falta el archivo):
+   * es lo que `EffectSpec.films` pone en su lugar.
+   */
+  plain?: boolean;
 }
 
 const linearCache = new Map<number, [number, number, number]>();
@@ -382,14 +420,39 @@ export function linearOf(hex: number): [number, number, number] {
 export class ParticleSystem {
   readonly glow: QuadBatch;
   readonly soft: QuadBatch;
+  /** Con qué pintar el humo y el polvo cuando hay películas. Lo pone `index.ts`. */
+  films: FilmSystem | null = null;
   private readonly particles: Particle[] = [];
   private next = 0;
+  /**
+   * Huecos libres, por índice.
+   *
+   * Es la diferencia entre coger una partícula en un paso y recorrer las dos
+   * mil cien buscando una. La versión anterior barría el anillo entero en
+   * cada `acquire`: mientras sobran huecos eso cuesta uno o dos pasos, pero
+   * con el depósito LLENO cuesta los 2100 --- y el depósito se queda lleno
+   * todo el tick, porque las partículas sólo se liberan al dibujar, una vez
+   * por fotograma, no una vez por tick.
+   *
+   * Medido el 2026-12-10: la pestaña del dueño se quedó clavada en la oleada
+   * 50 y la pila la cazó dentro de este bucle. Ver
+   * `tools/congelacion-check.mjs`.
+   */
+  private readonly libres: number[] = [];
 
-  constructor(atlas: THREE.DataArrayTexture, glowCapacity: number, softCapacity: number) {
-    this.glow = new QuadBatch(glowCapacity, atlas, THREE.AdditiveBlending, 12);
-    this.soft = new QuadBatch(softCapacity, atlas, THREE.NormalBlending, 11);
+  constructor(
+    atlas: THREE.DataArrayTexture,
+    height: HeightFieldTexture,
+    glowCapacity: number,
+    softCapacity: number,
+  ) {
+    this.glow = new QuadBatch(glowCapacity, atlas, THREE.AdditiveBlending, 12, height, [0.12, 0]);
+    this.soft = new QuadBatch(softCapacity, atlas, THREE.NormalBlending, 11, height, [0.3, 0.3]);
     const total = glowCapacity + softCapacity;
     for (let i = 0; i < total; i++) this.particles.push(blankParticle());
+    // De atrás hacia delante, para que el primero que se coja sea el 0 y el
+    // anillo se llene en orden, como antes.
+    for (let i = total - 1; i >= 0; i--) this.libres.push(i);
   }
 
   addTo(parent: THREE.Object3D): void {
@@ -403,15 +466,26 @@ export class ParticleSystem {
 
   private acquire(): Particle {
     const n = this.particles.length;
-    for (let k = 0; k < n; k++) {
-      const p = this.particles[(this.next + k) % n];
-      if (!p.active) {
-        this.next = (this.next + k + 1) % n;
-        return p;
+    if (MEDIR_SIN_ARREGLO) {
+      // El barrido de antes, sólo para `congelacion-check.mjs --sinArreglo`.
+      for (let k = 0; k < n; k++) {
+        const viejo = this.particles[(this.next + k) % n];
+        if (!viejo.active) {
+          this.next = (this.next + k + 1) % n;
+          return viejo;
+        }
       }
+      const viejo = this.particles[this.next];
+      this.next = (this.next + 1) % n;
+      return viejo;
     }
+    const hueco = this.libres.pop();
+    if (hueco !== undefined) return this.particles[hueco];
     // Fully saturated: recycle where the cursor happens to be. That is the
     // oldest region of the ring, so the newest burst still shows.
+    //
+    // La partícula que se roba sigue activa y se liberará sola cuando se le
+    // acabe la vida, así que no vuelve a `libres` por aquí.
     const p = this.particles[this.next];
     this.next = (this.next + 1) % n;
     return p;
@@ -558,11 +632,14 @@ export class ParticleSystem {
 
   /** Integrates every live particle and writes it into its batch. */
   simulate(dt: number): void {
-    for (const p of this.particles) {
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
       if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
+        // Su hueco vuelve a la lista: `acquire` lo coge en un paso.
+        this.libres.push(i);
         continue;
       }
 
@@ -590,6 +667,13 @@ export class ParticleSystem {
       const r = p.r0 + (p.r1 - p.r0) * t;
       const g = p.g0 + (p.g1 - p.g0) * t;
       const b = p.b0 + (p.b1 - p.b0) * t;
+      if (this.films && p.blend === BLEND_SOFT && (p.layer === SPRITE.smoke || p.layer === SPRITE.dust)) {
+        // La película ya se deshace sola: aquí sólo se le quita el final. Y tapa
+        // más que el dibujo y va mejor iluminada, así que se le baja lo uno y lo otro.
+        const c =
+          p.alpha * (p.layer === SPRITE.smoke ? 0.6 : 0.85) * Math.min(1, t / Math.max(1e-4, p.fadeIn), (1 - t) * 3);
+        if (this.films.puff(p.x, p.y, p.z, size, p.rot, r * 0.85, g * 0.85, b * 0.85, c, t, i)) continue;
+      }
       this.batch(p.blend).push(
         p.x,
         p.y,
@@ -621,7 +705,14 @@ export class ParticleSystem {
   }
 
   clear(): void {
-    for (const p of this.particles) p.active = false;
+    // La lista de huecos se reconstruye entera: dejarla a medias sería
+    // perder partículas para el resto de la partida.
+    this.libres.length = 0;
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      this.particles[i].active = false;
+      this.libres.push(i);
+    }
+    this.next = 0;
   }
 
   dispose(): void {

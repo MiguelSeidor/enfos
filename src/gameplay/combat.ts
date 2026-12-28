@@ -14,6 +14,7 @@ import type {
   GameContext,
   GameModule,
   EntityId,
+  StatKey,
   UnitState,
   Vec2,
 } from '@/core/contracts';
@@ -41,6 +42,20 @@ export function isHostileTo(a: UnitState, b: UnitState): boolean {
   if (a.faction === Faction.Hostile) return b.faction !== Faction.Hostile;
   return b.faction === Faction.Hostile;
 }
+
+/** Lo que mide de radio el cuerpo de un monstruo corriente. */
+const ORDINARY_BODY = 0.85;
+
+/**
+ * Cuánto abulta un cuerpo por encima de uno corriente. Cero para casi todos.
+ *
+ * Las áreas miden hasta el centro del monstruo, y con uno corriente no se
+ * nota. Un bastión General mide 2,8 m de radio: el héroe le da con la espada
+ * a seis metros de su centro, y a esa distancia no le llegaban ni el Embate,
+ * ni la Brasa, ni el Sudario, aunque en pantalla lo tuviera encima. Lo que
+ * sobra del cuerpo cuenta a favor de quien pega.
+ */
+export const bodyOver = (u: UnitState): number => Math.max(0, u.radius - ORDINARY_BODY);
 
 /**
  * Hardest ceiling on reach, as a multiple of the hero's own base.
@@ -116,10 +131,16 @@ export class CombatModule implements GameModule {
     void ctx;
   }
 
+  /** Lo que abulta de más el cuerpo más grande que hay ahora en el campo. */
+  private widest = 0;
+
   private rebuildIndex(): void {
     this.spatial.clear();
+    this.widest = 0;
     for (const unit of this.units.all()) {
-      if (unit.alive) this.spatial.insert(unit.id, unit.pos);
+      if (!unit.alive) continue;
+      this.spatial.insert(unit.id, unit.pos);
+      this.widest = Math.max(this.widest, bodyOver(unit));
     }
   }
 
@@ -238,7 +259,9 @@ export class CombatModule implements GameModule {
     if (!target || !target.alive) return 0;
     const source = req.sourceId === null ? undefined : this.units.get(req.sourceId);
 
-    let amount = req.amount;
+    // NaN health never reaches zero: one bad number would be an immortal creep
+    // and a wave that never ends. Nothing sends one today; nothing may.
+    let amount = Number.isFinite(req.amount) ? req.amount : 0;
     let crit = req.crit ?? false;
 
     if (req.canCrit && source && source.stats.critChance > 0) {
@@ -264,14 +287,28 @@ export class CombatModule implements GameModule {
       return 0;
     }
 
-    const raw = amount;
+    const beneath = Math.max(0, req.beneath ?? 0);
+    const raw = amount + beneath;
     if (!req.trueDamage) {
       amount *=
         req.type === DamageType.Physical
           ? armorMitigation(target.stats.armor)
           : 1 - clamp01(target.stats.magicResist);
     }
-    amount = Math.max(1, amount);
+    amount = Math.max(1, amount) + beneath;
+
+    // La coraza se come el golpe antes que la vida. Lo que absorbe entero no
+    // es un golpe: ni daño, ni aturdimiento, ni robo de vida.
+    const armoured = runtimeOf(target.id);
+    if (armoured?.ward) {
+      const eaten = Math.min(armoured.ward.left, amount);
+      armoured.ward.left -= eaten;
+      amount -= eaten;
+      const broken = armoured.ward.left <= 0;
+      if (broken) armoured.ward = undefined;
+      this.ctx.bus.emit('unit:ward', { targetId: target.id, absorbed: eaten, broken, pos: target.pos });
+      if (amount <= 0) return 0;
+    }
 
     target.health -= amount;
 
@@ -339,11 +376,15 @@ export class CombatModule implements GameModule {
   }
 
   queryUnits(pos: Vec2, radius: number, filter?: (u: UnitState) => boolean): UnitState[] {
-    this.spatial.query(pos, radius, this.scratch);
     const out: UnitState[] = [];
+    if (!(radius > 0)) return out;
+    // Se busca hasta donde llegaría el más gordo, y luego a cada uno lo suyo.
+    this.spatial.query(pos, radius + this.widest, this.scratch);
     for (const id of this.scratch) {
       const unit = this.units.get(id);
       if (!unit || !unit.alive) continue;
+      const reach = radius + bodyOver(unit);
+      if (dist2(unit.pos, pos) > reach * reach) continue;
       if (filter && !filter(unit)) continue;
       out.push(unit);
     }
@@ -439,14 +480,39 @@ export class CombatModule implements GameModule {
     for (const mod of unit.modifiers) {
       if (mod.op === 'flat') next[mod.stat] += mod.value;
     }
+    // Percentages ADD UP and are applied once. They used to compound, each one
+    // multiplying what the last one left, and that single line was the hole the
+    // owner found playing: `Tratado de destreza` is +6 % attack speed, takes no
+    // inventory slot and has no purchase limit, so N of them were 1.06^N. A
+    // measured turret run reached 52.6 attack speed and 21,000 damage a second
+    // by wave 27, while the wave curve is 1.055^wave -- the hero was outrunning
+    // the game by roughly fifty to one, and the run stopped being a fight
+    // somewhere around wave nine.
+    //
+    // Added, those same 43 books are +258 % instead of x13. The purchase still
+    // works, still stacks and is still the right buy for that build; it just
+    // grows in a straight line, which is a curve the waves can be tuned
+    // against. tools/talon-torreta.mjs is what caught it and what proves it.
+    const pct = new Map<StatKey, number>();
     for (const mod of unit.modifiers) {
-      if (mod.op === 'pct') next[mod.stat] *= 1 + mod.value;
+      if (mod.op === 'pct') pct.set(mod.stat, (pct.get(mod.stat) ?? 0) + mod.value);
+    }
+    for (const [stat, sum] of pct) {
+      // Floored at -90 %: three stacking slows can now sum past -100 % and send
+      // a creep walking backwards, which compounding used to prevent for free.
+      next[stat] *= 1 + Math.max(-0.9, sum);
     }
     // Reach is the one stat with a ceiling, because levels have none. Sixty per
-    // cent over the base takes a melee hero from 3 m to 4.8 and Talon from 12
-    // to 19.2: enough to stop being swarmed, nowhere near shooting the portal
-    // from the Core. It is reached in about seven points, and the attribute
-    // keeps paying in attack speed after that.
+    // cent over the base takes a melee hero from 2.9 m to 4.6 and Talon from 11
+    // to 17.6: enough to stop being swarmed, nowhere near shooting the portal
+    // from the Core. At 4 % a point it is reached in about fifteen points (it
+    // was seven when the point gave 8 %), and the attribute keeps paying in
+    // attack speed after that.
+    //
+    // NOTE, 2026-12-08: this ceiling is what actually sets the radius of
+    // Talon's turret, and the cut from 8 % to 4 % did not move it. If the
+    // turret has to stop working, the number to change is REACH_CAP, not the
+    // per-point value.
     next.attackRange = Math.min(next.attackRange, unit.baseStats.attackRange * REACH_CAP);
     unit.stats = next;
   }
@@ -466,7 +532,12 @@ export class CombatModule implements GameModule {
     // team whose site the creep was on — a creep that dies to something other
     // than a hero should not deny that team its economy, nor pay the rivals.
     const runtime = runtimeOf(id);
-    if (runtime && unit.kind !== UnitKind.Hero) {
+    // A creep worth nothing is not announced: paying zero gold to two heroes
+    // still raises `economy:gold`, still raises `hero:xp`, and still floats a
+    // "+0" over the body. Summons are worth nothing by design -- see
+    // `onSummon` in `match.ts` -- and there are a great many of them.
+    const worthless = runtime !== undefined && runtime.bounty.gold <= 0 && runtime.bounty.xp <= 0;
+    if (runtime && !worthless && unit.kind !== UnitKind.Hero) {
       const killer = killerId === null ? undefined : this.units.get(killerId);
       const paid: EntityId[] = [];
       if (killer && killer.kind === UnitKind.Hero) {

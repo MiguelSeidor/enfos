@@ -84,14 +84,32 @@
      set `transform`: it would throw the button across the screen. The resting
      transform is held in a variable that the press composes a scale onto, and
      that the phone layout below reassigns when it moves the cluster. */
-  .pause-button:not(.surrender-button) {
-    --press-rest: translate(-50%, 3.4rem) translateX(-1.6rem);
+  .pause-button:not(.surrender-button):not(.settings-button) {
+    --press-rest: translate(-50%, 6.9rem) translateX(-2.9rem);
+    transform: var(--press-rest);
+  }
+
+  .settings-button {
+    --press-rest: translate(-50%, 6.9rem);
     transform: var(--press-rest);
   }
 
   .surrender-button {
-    --press-rest: translate(-50%, 3.4rem) translateX(1.6rem);
+    --press-rest: translate(-50%, 6.9rem) translateX(2.9rem);
     transform: var(--press-rest);
+  }
+
+  /* The wave button is a finger target too, and it is the one on this screen
+     that is actually pressed every wave.
+
+     `min-height`, no solo relleno: con 0.5rem de relleno y la raiz a 12 px el
+     boton se quedaba en 29 px de alto, medido el 12 de diciembre de 2026 con
+     `node tools/movil-check.mjs`. Veintinueve pixeles los tapa el pulgar, y
+     este es el boton que mas se pulsa de la pantalla. */
+  .hud-wave-advance {
+    padding: 0.5rem 1.1rem;
+    font-size: 13px;
+    min-height: 44px;
   }
 
   /* Press feedback, because a touch screen gives none of its own: there is no
@@ -115,6 +133,7 @@
   }
 
   .pause-button:not(.surrender-button):active,
+  .settings-button:active,
   .surrender-button:active {
     transform: var(--press-rest) scale(0.97);
   }
@@ -195,6 +214,38 @@
   }
 }
 
+/* Options panel, sized for a thumb.
+   Every press target in the match itself already clears 44 px; these did not,
+   at 19 px tall, which made the one screen a player visits to turn the quality
+   down the hardest screen to use on the device most likely to need it. The
+   text stays small — it is the hit area that has to grow. */
+@media (pointer: coarse) {
+  .options-seg,
+  .options-switch {
+    min-height: 44px;
+    /* Both axes, not just the tall one: a 44 px strip 35 px wide is still a
+       miss away from the next option along. */
+    min-width: 44px;
+    padding: 0.3rem 0.9rem;
+  }
+
+  .options-range {
+    min-height: 44px;
+  }
+
+  /* Los dos contadores del monedero son las dos puertas de las tiendas: el oro
+     abre pertrechos y la influencia abre sabotaje. En una pantalla tactil son
+     la UNICA entrada, porque no hay ni S ni Ctrl+1.
+     Esta regla estaba solo en el bloque del telefono tumbado, asi que en una
+     tableta las dos puertas median 55x27 y 42x27 --- medido el 12 de diciembre
+     de 2026. Un contador puede ser pequeno; una puerta, no. */
+  button.res {
+    min-height: 44px;
+    min-width: 56px;
+    padding: 4px 10px;
+  }
+}
+
 /* ──────────────────────────────────────────────────────────────────────────
    Tablet, landscape.
 
@@ -206,7 +257,15 @@
    is pushed clear of the notch.
    ────────────────────────────────────────────────────────────────────────── */
 
-@media (pointer: coarse) and (orientation: landscape) and (min-height: 501px) {
+/* Sin `orientation: landscape`, que sobraba.
+ *
+ * Una tableta de pie mide 820 de ancho y 1180 de alto: le cabe la barra de
+ * cuatro cajas igual que tumbada, pero esta regla la dejaba fuera y se quedaba
+ * con los tamanos de raton --- las celdas de ordenes a 36 px y los huecos de
+ * la mochila a 34, medido el 12 de diciembre de 2026 con `movil-check.mjs`.
+ * Un telefono de pie no entra por aqui de todos modos: lo para el aviso de
+ * girar, que ahora llega hasta 739 px de ancho. */
+@media (pointer: coarse) and (min-height: 501px) {
   .hud-bar {
     padding-left: calc(0.5rem + env(safe-area-inset-left));
     padding-right: calc(0.5rem + env(safe-area-inset-right));
@@ -335,9 +394,18 @@
   }
 
   /* "Órdenes" costs 22 px of a 390 px screen to say what the icons already
-     say. The card is the only thing in that corner. */
+     say. The card is the only thing in that corner.
+
+     Salvo cuando la carta es una tienda: entonces el título dice cuál de las
+     dos es, y sin él el jugador ve una rejilla de objetos con precios y no
+     sabe si está mirando pertrechos o sabotaje. Veintidós píxeles bien
+     gastados. */
   .box-command > .box-title {
     display: none;
+  }
+
+  .box-command.is-shop > .box-title {
+    display: block;
   }
 
   .hud-command {
@@ -603,9 +671,19 @@
     height: 26px;
   }
 
+  /* The purse. Gold is a readout, but influence is also the button that opens
+     the sabotage shop, and at 38x24 it was the smallest press target in the
+     match by a wide margin. A readout can be small; a button a thumb has to
+     find during a wave cannot. */
   .res {
     padding: 4px 8px;
     font-size: 12px;
+  }
+
+  button.res {
+    min-height: 44px;
+    min-width: 56px;
+    padding: 4px 10px;
   }
 
   .res .dot {
@@ -619,6 +697,7 @@
      match. Placed with `left` rather than a translate, so the press scale has
      nothing to compose with. */
   .pause-button:not(.surrender-button),
+  .settings-button,
   .surrender-button {
     --press-rest: translateX(0);
     /* Restated alongside the variable rather than left to the rule above, so
@@ -628,12 +707,28 @@
     top: calc(5px + env(safe-area-inset-top));
   }
 
-  .pause-button:not(.surrender-button) {
+  .pause-button:not(.surrender-button):not(.settings-button) {
+    /* Repetido aquí porque la regla general de dedos lleva dos `:not` y pesa más
+       que la de arriba: sin esto la pausa se quedaba en mitad del campo. */
+    --press-rest: translateX(0);
+    transform: var(--press-rest);
     left: calc(50% + 72px);
   }
 
-  .surrender-button {
+  .settings-button {
     left: calc(50% + 122px);
+  }
+
+  .surrender-button {
+    left: calc(50% + 172px);
+  }
+
+  /* With the cluster off to the side, the row under the banner is free again
+     and the button sits right beneath it. */
+  .hud-wave-advance,
+  .hud-wave-advance:active {
+    top: calc(5px + env(safe-area-inset-top));
+    transform: translate(-50%, 3.1rem);
   }
 
   /* ── Everything else that was pinned to the old bar's height ───────── */
@@ -722,7 +817,15 @@
    tall desktop window is never locked out of the game.
    ────────────────────────────────────────────────────────────────────────── */
 
-@media (orientation: portrait) and (pointer: coarse) {
+/* Con un ancho maximo, que antes no llevaba.
+ *
+ * El motivo de arriba habla de un TELEFONO de pie, y es cierto: 390 px de
+ * ancho no dan para la barra, el mundo y el cartel de la oleada a la vez. Una
+ * tableta de pie da 820 --- mas que los 844 de un telefono tumbado, donde el
+ * juego se juega bien --- asi que a la tableta se la estaba echando por una
+ * regla que no era la suya. El corte en 739 px es el de siempre entre telefono
+ * y tableta: el iPad mini mide 744 de ancho y el iPhone mayor, 430. */
+@media (orientation: portrait) and (pointer: coarse) and (max-width: 739px) {
   .rotate-gate {
     position: fixed;
     inset: 0;
@@ -859,6 +962,7 @@
   .hud-left,
   .hud-core,
   .hud-wave,
+  .hud-wave-advance,
   .hud-resources,
   .hud-allies,
   .pause-button,
@@ -959,8 +1063,14 @@
     overflow: hidden;
   }
 
+  /* Shorter than the desktop slot, and not its 1.2:1 proportion: a phone has
+     height to spare across but not down, and the plate is `contain`, so a
+     shorter slot letterboxes the hero at the sides instead of cutting his
+     boots off. 7rem showed a head and a chest; 9rem shows the whole person.
+     The mobile card hides the blurb and the kit, so the portrait is most of
+     what a pick is made on. */
   .hero-card-portrait {
-    height: 4.6rem;
+    height: 9rem;
   }
 
   /* Prose and the full kit do not fit; the name, the role and the vitals do,
@@ -1003,5 +1113,76 @@
     font-size: 16px;
     width: 8.5rem;
     letter-spacing: 0.22em;
+  }
+}
+
+
+@media (pointer: coarse) {
+/* The draft on a phone: one column, scrollable, and the cards lose the
+   entrance stagger because three of them no longer arrive side by side. */
+.draft-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.6rem;
+  max-height: 68vh;
+  overflow-y: auto;
+}
+
+.draft-card {
+  flex-direction: row;
+  align-items: center;
+  text-align: left;
+  gap: 0.7rem;
+  padding: 0.7rem 0.9rem;
+  flex-wrap: wrap;
+}
+
+.draft-art {
+  width: 2.6rem;
+  height: 2.6rem;
+  overflow: hidden;
+}
+
+/* El dibujo es de 40 px y el círculo de 33: sin esto se salía por abajo. */
+.draft-art svg,
+.draft-art .art {
+  width: 1.6rem;
+  height: 1.6rem;
+}
+
+/* El número es la tecla, y aquí no hay teclado: sólo tapaba el dibujo. */
+.draft-key {
+  display: none;
+}
+
+.draft-text {
+  max-width: none;
+  min-height: 0;
+  flex: 1 1 100%;
+}
+
+.draft-title {
+  font-size: 1.3rem;
+}
+
+.draft-evo {
+  padding: 0.4rem 0.5rem;
+}
+}
+
+/* ── Tableta de pie: una columna de atributos, no dos ───────────────────
+ *
+ * Una tableta de pie da 820 px de ancho para cuatro cajas, y a la del héroe le
+ * tocan unos 380. Con dos columnas de atributos la segunda salía cortada por
+ * la mitad --- "VEL", "P. H", "POD", "ENF" --- en la captura de la partida en
+ * tableta del 12 de diciembre de 2026. Una columna entera se lee; dos a
+ * medias, no.
+ *
+ * Al final del archivo porque si no gana la regla de dos columnas de ui.css:
+ * una media query no sube la especificidad.
+ */
+@media (pointer: coarse) and (orientation: portrait) and (max-width: 1000px) {
+  .hud-stats {
+    grid-template-columns: max-content;
+    gap: 1px 0.5rem;
   }
 }

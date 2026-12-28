@@ -16,10 +16,20 @@
  */
 
 import type { EntityId, MatchState, Vec2 } from '@/core/contracts';
-import { isConcealed, summonLifeLeft } from '@/gameplay/units';
+import { isConcealed, runtimeOf, summonLifeLeft } from '@/gameplay/units';
 import { DamageType, Faction, UnitKind } from '@/core/contracts';
 import type { RenderService } from '@/core/services';
 import { clamp01 } from '@/core/mathx';
+
+/**
+ * De quién es la cifra. Las que RECIBE el héroe salían blancas y del mismo
+ * tamaño que las que hace, así que rodeado de enemigos no había forma de saber
+ * si se estaba ganando o perdiendo. Las quemaduras van más pequeñas: son
+ * goteo, y a dos por segundo y cuerpo tapaban los golpes.
+ */
+export type NumberKind = 'dealt' | 'taken' | 'tick' | 'heal';
+
+const TAKEN_COLOR = '#ff6a5c';
 
 interface FloatingNumber {
   active: boolean;
@@ -57,6 +67,9 @@ const DROP_HIT = 20;
  */
 const HEX_SPIN = 2.8;
 
+/** Segundos que tarda en dar la vuelta la corona de estrellas de un aturdido. */
+const STUN_SPIN = 1.1;
+
 /**
  * Coin capacity.
  *
@@ -84,6 +97,7 @@ export class WorldHud {
   private readonly pool: FloatingNumber[] = [];
   private readonly screen = { x: 0, y: 0 };
   private dpr = 1;
+  private spread = 0;
   private landmarks: { text: string; pos: Vec2; accent: string }[] = [];
   private moveMark: { x: number; z: number; life: number } | null = null;
   /** Pooled like the numbers: a wave clearing at once allocates nothing. */
@@ -113,6 +127,7 @@ export class WorldHud {
   private readonly dropHits: { id: number; x: number; y: number }[] = [];
   private dropClock = 0;
   private hexClock = 0;
+  private stunClock = 0;
   /** Set from `update`; see the health-bar skip. */
   private observerTeam = 0;
   /** Set from `update`: the conjured allies under the player's command. */
@@ -332,7 +347,16 @@ export class WorldHud {
   }
 
   /** Spawns a floating number. Silently drops if the pool is exhausted. */
-  addNumber(pos: Vec2, amount: number, crit: boolean, type: DamageType, heal = false): void {
+  addNumber(
+    pos: Vec2,
+    amount: number,
+    crit: boolean,
+    type: DamageType,
+    kind: NumberKind = 'dealt',
+    /** Manda sobre el color del tipo de daño: el rayo salía rosa. */
+    tint?: string,
+  ): void {
+    const heal = kind === 'heal';
     if (!this.showNumbers) return;
     const slot = this.pool.find((n) => !n.active);
     if (!slot) return;
@@ -346,12 +370,20 @@ export class WorldHud {
     // marked three ways at once — size, colour and an exclamation — rather than
     // by a size bump alone, which is lost in a busy wave.
     slot.text = (heal ? '+' : '') + String(Math.round(amount)) + (crit ? '!' : '');
-    slot.color = heal ? '#6fe07a' : crit ? '#ff9a2e' : TYPE_COLORS[type] ?? '#ffffff';
-    slot.scale = crit ? 2.1 : 1;
+    slot.color = heal
+      ? '#6fe07a'
+      : kind === 'taken'
+        ? TAKEN_COLOR
+        : crit
+          ? '#ff9a2e'
+          : tint ?? TYPE_COLORS[type] ?? '#ffffff';
+    slot.scale = kind === 'tick' ? 0.78 : kind === 'taken' ? 0.9 : crit ? 2.1 : 1;
     slot.life = NUMBER_LIFE * (crit ? 1.5 : 1);
     slot.maxLife = slot.life;
-    // Deterministic-looking spread without touching the simulation RNG.
-    slot.driftX = ((amount * 2654435761) % 100) / 100 - 0.5;
+    // Reparto por orden de llegada, no por la cifra: seis golpes iguales caían
+    // en la misma columna y se tapaban unos a otros.
+    this.spread = (this.spread + 0.6180339887) % 1;
+    slot.driftX = this.spread - 0.5;
   }
 
   update(
@@ -384,6 +416,7 @@ export class WorldHud {
     }
     this.drawSelection(match, render, selectedId, playerHeroId);
     this.drawHealthBars(match, render, playerHeroId, hoveredId);
+    this.drawStuns(dt, match, render, playerHeroId);
     // Coins under the numbers: they are scenery, the numbers are information.
     this.drawCoins(dt, render);
     this.drawNumbers(dt, render);
@@ -603,6 +636,78 @@ export class WorldHud {
     }
   }
 
+  /**
+   * Estrellas dando vueltas sobre la cabeza del héroe aturdido.
+   *
+   * Un aturdimiento le quita al jugador el ratón y las cuatro teclas, y hasta
+   * ahora no se veía en ninguna parte: el héroe dejaba de responder y punto,
+   * que es exactamente lo que parece un cuelgue. Se lee del mismo dato que lo
+   * tiene parado, así que las estrellas no pueden sobrarle ni faltarle.
+   */
+  private drawStuns(
+    dt: number,
+    match: MatchState,
+    render: RenderService,
+    playerHeroId: EntityId | null,
+  ): void {
+    this.stunClock += dt;
+    const g = this.g;
+    for (const unit of match.units.values()) {
+      if (!unit.alive || unit.kind !== UnitKind.Hero) continue;
+      if (match.tick >= (runtimeOf(unit.id)?.stunnedUntilTick ?? 0)) continue;
+      const height = this.groundAt(unit.pos.x, unit.pos.z) + 2.9;
+      if (!render.project(unit.pos, height, this.screen)) continue;
+      const cx = this.screen.x;
+      const cy = this.screen.y - 13;
+
+      const spin = (this.stunClock / STUN_SPIN) * Math.PI * 2;
+      const stars = [0, 1, 2].map((i) => {
+        const a = spin + (i * Math.PI * 2) / 3;
+        return { x: cx + Math.cos(a) * 21, y: cy + Math.sin(a) * 6.5, front: Math.sin(a) };
+      });
+      // Las de detrás primero, más pequeñas y apagadas: es lo que hace que se
+      // lea como una corona y no como tres pegatinas.
+      stars.sort((a, b) => a.front - b.front);
+      for (const s of stars) {
+        const near = (s.front + 1) / 2;
+        this.star(s.x, s.y, 6 + near * 3.5, spin * 0.6);
+        g.globalAlpha = 0.62 + near * 0.38;
+        g.fillStyle = '#ffd95e';
+        g.fill();
+        g.lineWidth = 1.2;
+        g.strokeStyle = 'rgba(74, 44, 4, 0.95)';
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+
+      if (unit.id !== playerHeroId || !this.showNumbers) continue;
+      g.textAlign = 'center';
+      g.textBaseline = 'bottom';
+      g.font = "700 13px 'Trebuchet MS', system-ui, sans-serif";
+      g.lineWidth = 3;
+      g.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+      g.strokeText('Aturdido', cx, cy - 11);
+      g.fillStyle = '#ffe9a8';
+      g.fillText('Aturdido', cx, cy - 11);
+      g.lineWidth = 1;
+    }
+  }
+
+  /** Deja trazada una estrella de cinco puntas, sin pintarla. */
+  private star(x: number, y: number, r: number, turn: number): void {
+    const g = this.g;
+    g.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = turn - Math.PI / 2 + (i * Math.PI) / 5;
+      const d = i % 2 === 0 ? r : r * 0.45;
+      const px = x + Math.cos(a) * d;
+      const py = y + Math.sin(a) * d;
+      if (i === 0) g.moveTo(px, py);
+      else g.lineTo(px, py);
+    }
+    g.closePath();
+  }
+
   /** Reticle around the unit the player has picked as their attack target. */
   private drawSelection(
     match: MatchState,
@@ -686,7 +791,15 @@ export class WorldHud {
       // An elite (a rival's sabotage) always shows its bar, in gold, so the
       // player can find the one creep that is worth focusing.
       // 'status.elite' is `ELITE_STATUS` in gameplay/sabotage.ts.
-      const elite = unit.statuses.some((s) => s.defId === 'status.elite');
+      // `stacks` lleva el rango: 1 élite, 2 super élite, 3 General. El élite
+      // que planta la sabotaje de un rival entra con 1 y sigue siendo élite.
+      const rank = unit.statuses.find((s) => s.defId === 'status.elite')?.stacks ?? 0;
+      const elite = rank > 0;
+      // Un General se lee desde lejos y de un vistazo: barra roja en vez de
+      // dorada y más ancha que la de un élite. Es lo mismo que hace el tamaño
+      // del cuerpo --- lo que pega más fuerte tiene que verse distinto, o el
+      // jugador muere por algo que no tenía forma de leer.
+      const general = rank >= 3;
       // A picked summon always shows, whole or not: its bar is where its
       // remaining time is drawn, and a clock that only appears once the thing
       // is hurt is no clock at all.
@@ -703,8 +816,17 @@ export class WorldHud {
       const height = this.groundAt(unit.pos.x, unit.pos.z) + clearance;
       if (!render.project(unit.pos, height, this.screen)) continue;
 
-      const w = unit.kind === UnitKind.Boss ? 64 : unit.kind === UnitKind.Hero ? 46 : elite ? 40 : 30;
-      const h = unit.kind === UnitKind.Boss ? 7 : elite ? 5 : 4;
+      const w =
+        unit.kind === UnitKind.Boss
+          ? 64
+          : unit.kind === UnitKind.Hero
+            ? 46
+            : general
+              ? 52
+              : elite
+                ? 40
+                : 30;
+      const h = unit.kind === UnitKind.Boss ? 7 : general ? 6 : elite ? 5 : 4;
       const x = this.screen.x - w / 2;
       const y = this.screen.y;
 
@@ -712,10 +834,31 @@ export class WorldHud {
       g.fillRect(x - 1, y - 1, w + 2, h + 2);
 
       const hostile = unit.faction === Faction.Hostile;
-      g.fillStyle = unit.id === playerHeroId ? '#4ad06a' : elite ? '#e2b13c' : hostile ? '#d8452f' : '#4a9ad0';
+      g.fillStyle =
+        unit.id === playerHeroId
+          ? '#4ad06a'
+          : general
+            ? '#e8352a'
+            : elite
+              ? '#e2b13c'
+              : hostile
+                ? '#d8452f'
+                : '#4a9ad0';
       g.fillRect(x, y, w * fraction, h);
 
-      g.strokeStyle = elite ? 'rgba(255, 220, 120, 0.9)' : 'rgba(255,255,255,0.28)';
+      // La coraza, encima de la vida y en color de hielo: lo que mide es lo
+      // que queda por romper, en la misma escala que la barra.
+      const ward = runtimeOf(unit.id)?.ward;
+      if (ward) {
+        g.fillStyle = '#a8e6ff';
+        g.fillRect(x, y, w * clamp01(ward.left / Math.max(1, unit.stats.maxHealth)), h / 2);
+      }
+
+      g.strokeStyle = general
+        ? 'rgba(255, 150, 130, 0.95)'
+        : elite
+          ? 'rgba(255, 220, 120, 0.9)'
+          : 'rgba(255,255,255,0.28)';
       g.lineWidth = 1;
       g.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
 
@@ -763,6 +906,8 @@ export class WorldHud {
     const g = this.g;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
+    // En un móvil tumbado el combate cabe en trescientos píxeles de alto.
+    const compact = window.innerHeight < 520 ? 0.8 : 1;
 
     for (const n of this.pool) {
       if (!n.active) continue;
@@ -777,13 +922,13 @@ export class WorldHud {
       if (!render.project({ x: n.x, z: n.z }, rise, this.screen)) continue;
 
       const alpha = t < 0.75 ? 1 : 1 - (t - 0.75) / 0.25;
-      const size = 15 * n.scale * (1 + (1 - Math.min(1, t * 5)) * 0.35);
+      const size = 15 * compact * n.scale * (1 + (1 - Math.min(1, t * 5)) * 0.35);
 
       g.globalAlpha = alpha;
       g.font = `700 ${size.toFixed(1)}px 'Trebuchet MS', system-ui, sans-serif`;
       g.lineWidth = 3;
       g.strokeStyle = 'rgba(0,0,0,0.85)';
-      const x = this.screen.x + n.driftX * 26 * t;
+      const x = this.screen.x + n.driftX * (22 + 40 * t) * compact;
       g.strokeText(n.text, x, this.screen.y);
       g.fillStyle = n.color;
       g.fillText(n.text, x, this.screen.y);

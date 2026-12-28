@@ -10,6 +10,7 @@
  */
 
 import * as THREE from 'three';
+import { shadeBody } from '@/art/bodyShading';
 import type { VatBake } from '../anim/vat';
 import type { ClipId } from '../anim/clips';
 
@@ -131,11 +132,12 @@ export class CreepBatch {
     // Materials must be cloned: the library caches and shares them with terrain
     // and props, and the VAT patch must not leak onto anything else.
     //
-    // Known and deliberate: the clone does NOT carry the library's close-range
-    // detail injection, so creeps render without it while heroes built from the
-    // same materials get it. `onBeforeCompile` is a prototype no-op that
-    // `art/shading.ts` overwrites per instance, and `Material.copy` does not
-    // carry instance-assigned methods, so it is lost here and nothing errors.
+    // `Material.copy` does not carry instance-assigned methods, so whatever the
+    // source had in `onBeforeCompile` is lost here and nothing errors. `patch`
+    // puts back the body lighting, which every character shares; without it the
+    // skulls of the batched creeps burnt white in the sun while the same skull
+    // drawn on its own did not. The library's close-range detail is left out on
+    // purpose.
     //
     // Restoring it was tried on 2026-09-29 and reverted. It composes correctly
     // (detail takes `project_vertex` and the fragment stage, VAT takes
@@ -200,6 +202,7 @@ export class CreepBatch {
           '#include <begin_vertex>',
           '  vec3 transformed = vatP;',
         );
+        shadeBody(shader);
       }
       this.patched.push(shader.uniforms as unknown as PatchedUniforms);
     };

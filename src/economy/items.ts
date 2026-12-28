@@ -163,12 +163,15 @@ export const HERO_ITEMS: ShopItem[] = [
   {
     id: 'item.lifedrinker',
     name: 'Bebedor de vida',
-    description: '+12 % de robo de vida.',
+    description: '+6 % de robo de vida.',
     icon: 'heal',
     cost: 480,
     currency: 'gold',
     tier: 2,
-    modifiers: [{ stat: 'lifesteal', op: 'flat', value: 0.12, sourceId: 'item.lifedrinker' }],
+    // 6 %, down from 12. The other half of the same decision as `sed`: the two
+    // together were 32 % of an uncapped number, which is what made a hero at
+    // the junction unkillable rather than merely hard to kill.
+    modifiers: [{ stat: 'lifesteal', op: 'flat', value: 0.06, sourceId: 'item.lifedrinker' }],
     kind: 'gear',
   },
   {
@@ -349,7 +352,7 @@ export const CONSUMABLE_ITEMS: ShopItem[] = [
   {
     id: 'book.reach',
     name: 'Tratado de destreza',
-    description: 'Permanente: +6 % velocidad de ataque y +8 % alcance (hasta el tope de alcance).',
+    description: 'Permanente: +2 % velocidad de ataque y +4 % alcance (hasta el tope de alcance).',
     icon: 'arrow',
     kind: 'book',
     // Dearer than the other three. They buy a flat number; this one buys a
@@ -358,9 +361,32 @@ export const CONSUMABLE_ITEMS: ShopItem[] = [
     cost: 420,
     currency: 'gold',
     tier: 1,
+    // Down from 6 % / 8 %, on the owner's instruction, 2026-12-08, and the
+    // same cut lands on the `reach` attribute in progression.ts -- he asked
+    // for both at once, and for the same reason.
+    //
+    // ## Why this number and not the damage
+    //
+    // He played a run with the card tree in and reported the turret still
+    // works: Talon stands at the crossing and nothing gets past. It cost him
+    // more and it took more moving around than before -- the tree is doing
+    // something -- but the shape of the problem did not change.
+    //
+    // Reach is the stat that makes the turret a turret. A marksman who buys
+    // range buys the right not to be reached back. Cutting the damage instead
+    // would have made the fight longer without making it closer, and "longer"
+    // is not what he is asking for.
+    //
+    // What this cut does and does NOT do, stated plainly so nobody re-reads
+    // it as a nerf it is not: `REACH_CAP` in combat.ts already holds reach to
+    // +60 % over base, so Talon's ceiling is 11 x 1.6 = 17.6 m either way.
+    // Going from 8 % to 4 % a point moves the number of points needed to
+    // reach that ceiling from about seven to about fifteen -- it makes the
+    // turret expensive and late, not shorter. The radius itself only moves if
+    // REACH_CAP moves.
     modifiers: [
-      { stat: 'attackSpeed', op: 'pct', value: 0.06, sourceId: 'book.reach' },
-      { stat: 'attackRange', op: 'pct', value: 0.08, sourceId: 'book.reach' },
+      { stat: 'attackSpeed', op: 'pct', value: 0.02, sourceId: 'book.reach' },
+      { stat: 'attackRange', op: 'pct', value: 0.04, sourceId: 'book.reach' },
     ],
   },
   {
@@ -380,16 +406,23 @@ export const CONSUMABLE_ITEMS: ShopItem[] = [
 /**
  * The money changer, in T2.
  *
- * One hundred for one hundred, both ways, which is what the owner asked for.
- * It is worth being clear about what that does: the two currencies stop being
- * two. The note at the top of this file says the split exists so that
- * sabotaging does not compete with your own build for the same gold — at a
- * 1:1 rate it does, in both directions, and the choice becomes a matter of
- * taste rather than of cost. A rate below 1 on one side or both is the dial
- * that brings the friction back; nothing else here would need to change.
+ * Gold out is now 3:1 — three hundred influence for a hundred gold — while
+ * influence out stays at 1:1. That asymmetry is the owner's call and it is the
+ * dial this very note predicted would be needed: at 1:1 both ways the two
+ * currencies stopped being two, and sabotaging cost exactly what building cost.
  *
- * The round trip is lossless, so there is no arbitrage: a hundred gold out
- * and back is a hundred gold, never a hundred and ten.
+ * It exists because the gold tap was what made the match easy. The hero
+ * teleports to the counter between waves, turns every point of influence into
+ * gold and spends it on books: the bot bought 1072 in one run, which is where
+ * attack speed 55 and ten thousand damage come from, and why the owner reached
+ * wave 27 *"sin ninguna necesidad de lanzar habilidades"*. At a third of the
+ * rate the same route buys a third of the books.
+ *
+ * The round trip is no longer lossless, and that is the point: a hundred gold
+ * converted out and back is thirty-three gold. Nobody can arbitrage it, and
+ * crossing from influence into gold is now a real decision rather than a
+ * formality. Crossing the other way is unchanged, so sabotage stays reachable
+ * for a player who banked gold.
  *
  * These sit at the front of the T2 card on purpose. A player who opens the
  * sabotage shop short of influence needs to find the remedy before the thing
@@ -414,9 +447,9 @@ export const EXCHANGE_ITEMS: ShopItem[] = [
   {
     id: 'exchange.gold',
     name: 'Comprar oro',
-    description: 'Cambia 100 puntos de influencia por 100 de oro. Se puede repetir.',
+    description: 'Cambia 300 puntos de influencia por 100 de oro. Se puede repetir.',
     icon: 'to-gold',
-    cost: 100,
+    cost: 300,
     currency: 'influence',
     shop: 'sabotage',
     tier: 1,
@@ -444,6 +477,13 @@ export interface SabotageItem extends ShopItem {
  */
 export const SUMMON_COST = 220;
 
+/**
+ * Segundos que hay que esperar entre una tanda y la siguiente. Cada jugador
+ * lleva los suyos. Junto al precio y por lo mismo que el precio: lo que dice la
+ * carta y lo que se cobra son un solo número.
+ */
+export const SUMMON_COOLDOWN = 15;
+
 export const SABOTAGE_ITEMS: SabotageItem[] = [
   {
     id: 'sab.summon',
@@ -451,7 +491,8 @@ export const SABOTAGE_ITEMS: SabotageItem[] = [
     description:
       'Señala un punto del mapa y aparecen 10 criaturas de la PRÓXIMA oleada, durante 60 s. ' +
       'En el campo del rival avanzan hacia su Núcleo como una oleada más. En el tuyo luchan de ' +
-      'tu lado, no dañan a nadie de tu equipo, y puedes seleccionarlos y moverlos a tu antojo.',
+      'tu lado, no dañan a nadie de tu equipo, y puedes seleccionarlos y moverlos a tu antojo. ' +
+      `Hay que esperar ${SUMMON_COOLDOWN} s entre una tanda y la siguiente.`,
     counterplay:
       'Duran un minuto y son la oleada que viene, no una peor: quien la esperaba ya sabe a qué se enfrenta.',
     icon: 'anchor-shout',

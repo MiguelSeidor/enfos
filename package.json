@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Hero Survival - two teams, infinite hero progression, 60 waves, sabotage economy. Original IP.",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

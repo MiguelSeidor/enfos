@@ -33,6 +33,41 @@ const MOODS: Record<Exclude<Mood, 'silent'>, { piece: string; battle: number; ga
   lament: { piece: 'vigil', battle: 0, gain: 0.4 },
 };
 
+/**
+ * La lista de la partida. Las piezas que se turnan mientras se juega.
+ *
+ * Por qué existe: el dueño jugó una hora larga el 12 de diciembre de 2026 y
+ * dijo que la música está muy bien pero que a la hora se hace pesada. Tenía
+ * razón por construcción: `calm` y `battle` apuntaban las dos a `estampie`,
+ * así que una partida entera era la MISMA pieza de principio a fin, cuarenta
+ * y pico vueltas, con los tambores entrando y saliendo. Eso no es una banda
+ * sonora, es un bucle.
+ *
+ * `menu`, `boss` y `lament` NO rotan, y es a propósito: son momentos, no
+ * ratos. El menú dura lo que tarda el jugador en pulsar jugar, y una pieza
+ * fija ahí es la que hace que el juego tenga cara. `marrow` es el jefe: si
+ * sonara una de cuatro, dejaría de significar "jefe".
+ *
+ * El orden se baraja en cada partida, así que dos partidas seguidas no oyen
+ * lo mismo en el mismo orden. Pero se baraja con el reloj, NO con el azar de
+ * la simulación: la música no entra en la partida determinista, y pedirle un
+ * número a `ctx.rng` desde aquí desincronizaría una partida en red.
+ */
+const ROTATION: Partial<Record<Exclude<Mood, 'silent'>, readonly string[]>> = {
+  calm: ['estampie', 'ceniza', 'alba', 'cuervos'],
+  battle: ['estampie', 'ceniza', 'alba', 'cuervos'],
+};
+
+/**
+ * Cuántas vueltas aguanta una pieza antes de dar el relevo.
+ *
+ * Una vuelta son las cuatro secciones de la forma: entre dos minutos y medio
+ * y cuatro, según el compás. Tres vueltas son del orden de diez minutos, que
+ * es bastante para que una pieza se instale y poco para que cargue. Una hora
+ * de partida pasa por las cuatro una vez y media.
+ */
+const LOOPS_PER_PIECE = 3;
+
 /** Per-instrument output trims, set by measurement (see `sounds.ts` header). */
 const INSTRUMENT_GAIN: Record<InstrumentId, number> = {
   lute: 0.55,
@@ -63,10 +98,35 @@ interface Run {
   endAt: number | null;
 }
 
+/**
+ * Baraja con el reloj de pared, nunca con el azar de la partida.
+ *
+ * `ctx.rng` lleva la simulación y las dos máquinas de una partida en red
+ * tienen que pedirle los números en el mismo orden. Pedirle uno para elegir
+ * una canción desincronizaría la partida: la música no es simulación y no
+ * toca ese hilo.
+ */
+function shuffleByClock<T>(items: T[]): T[] {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [items[i], items[j]] = [items[j]!, items[i]!];
+  }
+  return items;
+}
+
 export class MusicPlayer {
   private readonly runs: Run[] = [];
   private mood: Mood = 'silent';
   private readonly plucks = new Map<number, { buffer: AudioBuffer; rate: number }>();
+  /**
+   * El orden de la lista en esta partida, ya barajado, y por dónde va.
+   *
+   * `calm` y `battle` comparten entrada a propósito: son la misma pieza con
+   * los tambores dentro o fuera, y si cada uno llevara su cuenta, empezar una
+   * oleada cambiaría de pieza en vez de encender los tambores.
+   */
+  private readonly orden = new Map<string, string[]>();
+  private readonly puesto = new Map<string, number>();
 
   constructor(
     private readonly engine: SynthEngine,
@@ -91,7 +151,8 @@ export class MusicPlayer {
     }
 
     const spec = MOODS[mood];
-    if (active && active.piece.id === spec.piece) {
+    const piece = this.pieceFor(mood);
+    if (active && active.piece.id === piece) {
       // Same piece: change intensity on the next bar line, so the drums come in
       // on a downbeat instead of mid-phrase.
       const bar = active.beatSeconds * active.piece.meter;
@@ -102,12 +163,83 @@ export class MusicPlayer {
     }
 
     if (active) this.fadeOut(active, now);
-    this.runs.push(this.createRun(PIECES[spec.piece]!, now + (active ? 1.2 : 0.3), spec));
+    this.runs.push(this.createRun(PIECES[piece]!, now + (active ? 1.2 : 0.3), spec));
+  }
+
+  // ── La lista de la partida ──────────────────────────────────────
+
+  /**
+   * Qué lista le toca a este ánimo, y bajo qué nombre se guarda su puesto.
+   *
+   * `calm` y `battle` comparten el nombre "partida": son la misma pieza con
+   * los tambores dentro o fuera. Con un puesto cada uno, empezar una oleada
+   * cambiaría de pieza en lugar de encender los tambores, que es justo lo que
+   * el diseño de `setMood` existe para evitar.
+   */
+  private listFor(
+    mood: Exclude<Mood, 'silent'>,
+  ): { family: string; pieces: readonly string[] } | null {
+    const pieces = ROTATION[mood];
+    if (!pieces || pieces.length <= 1) return null;
+    return { family: mood === 'calm' || mood === 'battle' ? 'match' : mood, pieces };
+  }
+
+  /** La pieza que le toca ahora a este ánimo. */
+  private pieceFor(mood: Exclude<Mood, 'silent'>): string {
+    const list = this.listFor(mood);
+    if (!list) return MOODS[mood].piece;
+    let order = this.orden.get(list.family);
+    if (!order) {
+      order = shuffleByClock([...list.pieces]);
+      this.orden.set(list.family, order);
+      this.puesto.set(list.family, 0);
+    }
+    const at = this.puesto.get(list.family) ?? 0;
+    return order[at % order.length]!;
+  }
+
+  /**
+   * Da el relevo a la pieza siguiente cuando la de ahora ha dado sus vueltas.
+   *
+   * El relevo se toma **al final de la vuelta**, no con un fundido por encima.
+   * Dos piezas en modos y compases distintos solapadas dos segundos suenan a
+   * barro; una detrás de otra suena a lo que es, un cambio de pieza. Y las
+   * cuatro de la partida empiezan por una sección casi vacía (sólo laúd), así
+   * que la costura cae donde no molesta.
+   */
+  private rotate(now: number): void {
+    if (this.mood === 'silent') return;
+    const list = this.listFor(this.mood);
+    if (!list) return;
+    const active = this.runs.find((r) => r.endAt === null);
+    if (!active) return;
+    // `loop` es base cero y lo adelanta el booking, que va un pelo por delante
+    // de lo que se oye; con vueltas de minutos eso no se nota.
+    if (active.loop + 1 < LOOPS_PER_PIECE) return;
+
+    const loopEnd = active.loopStart + active.loopBeats * active.beatSeconds;
+    // Si el final de la vuelta ya ha pasado, no se fuerza nada: se vuelve a
+    // mirar en el siguiente aviso del temporizador.
+    if (loopEnd <= now + 0.25) return;
+
+    this.puesto.set(list.family, (this.puesto.get(list.family) ?? 0) + 1);
+    const next = this.pieceFor(this.mood);
+    if (next === active.piece.id) return;
+
+    // Sin fundido: se deja de apuntar notas en el final de la vuelta y lo que
+    // estuviera sonando se apaga solo. La siguiente entra en ese mismo
+    // instante.
+    active.endAt = loopEnd;
+    this.runs.push(this.createRun(PIECES[next]!, loopEnd, MOODS[this.mood]));
   }
 
   /** Books every note that starts before `until`. Called by the owner's timer. */
   schedule(until: number): void {
     const now = this.engine.ac.currentTime;
+    // Antes de apuntar nada: ¿le toca el relevo a la pieza de ahora? Si sí,
+    // `rotate` le pone final a la vuelta en curso y mete la siguiente, y el
+    // bucle de abajo apunta ya las notas de las dos.
+    this.rotate(now);
     for (let i = this.runs.length - 1; i >= 0; i--) {
       const run = this.runs[i]!;
       if (run.endAt !== null && now > run.endAt + 4) {

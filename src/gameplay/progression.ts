@@ -52,16 +52,21 @@ export const ATTRIBUTES: AttributeDef[] = [
   {
     id: 'reach',
     name: 'Destreza',
-    description: '+6 % velocidad de ataque, +8 % alcance (con tope)',
+    description: '+2 % velocidad de ataque, +4 % alcance (con tope)',
+    // Down from 6 % / 8 %, on the owner's instruction, 2026-12-08. The same
+    // cut is on `book.reach` in src/economy/items.ts, which is where the long
+    // note on why reach and not damage lives: he asked for both together
+    // precisely so a level could not quietly refund what the shop stopped
+    // selling.
     modifiers: [
-      { stat: 'attackSpeed', op: 'pct', value: 0.06, sourceId: 'attr.reach' },
+      { stat: 'attackSpeed', op: 'pct', value: 0.02, sourceId: 'attr.reach' },
       // A percentage, not a flat metre, and that is the whole design. The same
-      // point gives a melee hero with 3 m of reach about 24 cm and Talon with
-      // 12 m about one metre: the melee crawls toward being able to hit a creep
-      // that is a step away, and the marksman buys the room not to be stood on.
-      // A flat bonus would do the opposite, mattering hugely to the short reach
-      // and nothing to the long one.
-      { stat: 'attackRange', op: 'pct', value: 0.08, sourceId: 'attr.reach' },
+      // point gives a melee hero with 2.9 m of reach about 12 cm and Talon with
+      // 11 m about 44 cm: the melee crawls toward being able to hit a
+      // creep that is a step away, and the marksman buys the room not to be
+      // stood on. A flat bonus would do the opposite, mattering hugely to the
+      // short reach and nothing to the long one.
+      { stat: 'attackRange', op: 'pct', value: 0.04, sourceId: 'attr.reach' },
     ],
   },
   {

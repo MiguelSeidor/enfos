@@ -39,6 +39,30 @@ export const SUB = 4;
 /** World height of one terrace step. Roughly a unit and a half tall. */
 export const LEVEL_STEP = 2.6;
 
+/**
+ * Pendiente más empinada que una unidad puede SUBIR, en subida por avance.
+ *
+ * Vive aquí y no en movement.ts, que es de donde viene, porque no es una regla
+ * del movimiento: es el contrato entre el terreno y cualquier cosa que ande
+ * sobre él. El campo de terreno tiene que poder preguntárselo para saber si
+ * una casilla tiene salida (ver `sealTraps` en field.ts) --- y mientras la
+ * constante vivió sólo en movement.ts el terreno no podía preguntarla, así que
+ * marcaba transitables casillas en las que se puede CAER y de las que no se
+ * puede SALIR. El dueño se cayó en una y se quedó encerrado hasta el final de
+ * la partida.
+ *
+ * Tiene que ser una *pendiente*, no una subida por paso. El primer intento
+ * capaba la altura ganada entre dos posiciones consecutivas, que suena
+ * equivalente y no lo es: a 6,6 m/s y 30 Hz un paso mide 0,22 m, y un muro de
+ * tres terrazas interpolado sobre una casilla de 4 m sube unos 0,43 m en esa
+ * distancia --- por debajo de cualquier tope razonable por paso. Las unidades
+ * subían los acantilados a pasitos.
+ *
+ * 0,55 (~29°) pasa las rampas autoradas, que suben una terraza en 36 m (0,07),
+ * y rechaza un borde de terraza, que sube 2,6 m en aproximadamente un metro.
+ */
+export const MAX_CLIMB = 0.55;
+
 export const MIN_LEVEL = -2;
 export const MAX_LEVEL = 10;
 
@@ -76,6 +100,15 @@ export function inBaseTerrace(x: number, z: number): boolean {
 
 /** Water surface sits just under the level -1 plane, inside the gorge. */
 export const WATER_LEVEL = -1.05 * LEVEL_STEP;
+
+/**
+ * Where the river is drawn, which is higher than where it was planned.
+ *
+ * At `WATER_LEVEL` only a sixth of the gorge floor was under water, in puddles.
+ * That number also decides where things may be scattered, so it stays as it is
+ * and this one only moves the picture.
+ */
+export const WATER_SURFACE = -1.78;
 
 /**
  * Half-width of the carved lane.

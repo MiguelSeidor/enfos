@@ -1,14 +1,20 @@
 /**
  * The soundtrack, written out. Owner: Audio.
  *
- * Three original pieces in medieval idiom — modal melodies over drones, open
+ * Six original pieces in medieval idiom — modal melodies over drones, open
  * fifths on the lute, parallel fourths (organum) when the fighting starts:
  *
- * | Piece      | Mode      | Metre | Used for                                  |
- * | ---------- | --------- | ----- | ----------------------------------------- |
- * | `vigil`    | A aeolian | 3/4   | Title, hero select, and after a defeat    |
- * | `estampie` | D dorian  | 6/8   | The match: calm between waves, full in one|
- * | `marrow`   | D phrygian| 4/4   | Boss waves                                |
+ * | Piece      | Mode       | Metre | Used for                                 |
+ * | ---------- | ---------- | ----- | ---------------------------------------- |
+ * | `vigil`    | A aeolian  | 3/4   | Title, hero select, and after a defeat   |
+ * | `estampie` | D dorian   | 6/8   | The match                                |
+ * | `ceniza`   | D aeolian  | 4/4   | The match                                |
+ * | `cuervos`  | E phrygian | 6/8   | The match                                |
+ * | `alba`     | G dorian   | 3/4   | The match                                |
+ * | `marrow`   | D phrygian | 4/4   | Boss waves                               |
+ *
+ * Las cuatro de la partida se turnan: ninguna suena más de unos minutos
+ * seguidos. Ver `ROTATION` en `music.ts` y el porqué más abajo.
  *
  * Only the melodies are hand-written. The lute, drone and drums are generated
  * from one root per bar and a rhythm pattern, which keeps every part in the
@@ -243,6 +249,221 @@ export const PIECES: Record<string, PieceDef> = {
       ],
     },
     organumLayer: 'base',
+  },
+  // ── Las tres que entraron el 12 de diciembre de 2026 ────────────────────────
+  //
+  // El dueño jugó una hora larga y lo dijo claro: la música está muy bien,
+  // pero a la hora pesa. Una pieza buena repetida cuarenta veces deja de ser
+  // una pieza y pasa a ser un ruido de fondo que molesta. Así que la partida
+  // ya no tiene UNA pieza: tiene una lista y va cambiando (ver
+  // `ROTATION` en `music.ts`).
+  //
+  // Las tres están en el mismo idioma que `estampie` -- la misma banda, los
+  // mismos instrumentos, modos medievales sobre bordón -- pero cada una tiene
+  // su compás y su carácter, que es lo que hace que el cambio se note sin que
+  // suene a otro juego:
+  //
+  // | Pieza     | Modo        | Compás | Carácter                            |
+  // | --------- | ----------- | ------ | ----------------------------------- |
+  // | `ceniza`  | D eolio     | 4/4    | Marcha pesada, tambor grande        |
+  // | `cuervos` | E frigio    | 6/8    | Persecución, rápida y nerviosa      |
+  // | `alba`    | G dórico    | 3/4    | Procesión amplia, la más luminosa   |
+
+  ceniza: {
+    id: 'ceniza',
+    bpm: 96,
+    meter: 4,
+    mode: { tonic: 'D', steps: AEOLIAN },
+    sections: {
+      A: {
+        roots: ['D3', 'D3', 'Bb2', 'F3', 'C3', 'Bb2', 'F3', 'D3'],
+        melody:
+          'D5/2 F5/1 E5/1 | D5/2 C5/2 | Bb4/1 C5/1 D5/2 | F5/2 E5/2 | ' +
+          'D5/1 E5/1 F5/1 G5/1 | A5/2 F5/2 | E5/1 D5/1 C5/1 Bb4/1 | A4/4',
+      },
+      B: {
+        roots: ['F3', 'C3', 'D3', 'Bb2', 'C3', 'D3', 'C3', 'D3'],
+        melody:
+          'A5/2 G5/1 F5/1 | E5/2 D5/2 | F5/1 G5/1 A5/2 | Bb5/2 A5/2 | ' +
+          'G5/1 F5/1 E5/1 D5/1 | C5/2 E5/2 | D5/1 C5/1 Bb4/1 A4/1 | D5/4',
+      },
+      C: {
+        roots: ['D3', 'D3', 'Bb2', 'A2'],
+        melody: 'r/4 | r/4 | r/2 A4/1 Bb4/1 | C5/2 D5/2',
+      },
+    },
+    form: [
+      { section: 'C', lead: ['lute'] },
+      { section: 'A', lead: ['fiddle', 'recorder', 'fiddle'], organum: true },
+      { section: 'B', lead: ['recorder', 'fiddle', 'recorder'], organum: true },
+      { section: 'A', lead: ['recorder', 'fiddle'], organum: true },
+    ],
+    lute: {
+      layer: 'base',
+      pattern: [
+        { at: 0, above: 0, vel: 1 },
+        { at: 1, above: 7, vel: 0.5 },
+        { at: 2, above: 0, vel: 0.85 },
+        { at: 2.5, above: 12, vel: 0.4 },
+        { at: 3, above: 7, vel: 0.55 },
+        { at: 3.5, above: 19, vel: 0.35 },
+      ],
+    },
+    drone: { layer: 'base', vel: 0.45, battleVel: 0.68 },
+    drums: {
+      layer: 'battle',
+      tabor: [
+        { at: 0, vel: 1 },
+        { at: 1.5, vel: 0.35 },
+        { at: 2, vel: 0.7 },
+        { at: 3, vel: 0.45 },
+      ],
+      fill: [
+        { at: 0, vel: 1 },
+        { at: 1, vel: 0.5 },
+        { at: 1.5, vel: 0.55 },
+        { at: 2, vel: 0.85 },
+        { at: 2.5, vel: 0.5 },
+        { at: 3, vel: 0.7 },
+        { at: 3.5, vel: 0.8 },
+      ],
+      bigDrum: [
+        { at: 0, vel: 1 },
+        { at: 2, vel: 0.7 },
+      ],
+      tambourine: [{ at: 1, vel: 0.3 }],
+    },
+    organumLayer: 'battle',
+  },
+
+  cuervos: {
+    id: 'cuervos',
+    bpm: 220,
+    meter: 6,
+    mode: { tonic: 'E', steps: PHRYGIAN },
+    sections: {
+      A: {
+        roots: ['E2', 'E2', 'F2', 'C3', 'G2', 'F2', 'C3', 'E2'],
+        melody:
+          'E5/2 F5/1 G5/2 F5/1 | E5/3 B4/3 | C5/2 B4/1 A4/2 G4/1 | A4/3 E4/3 | ' +
+          'G4/1 A4/1 B4/1 C5/2 B4/1 | A4/2 G4/1 F4/2 E4/1 | G4/2 A4/1 B4/1 C5/1 D5/1 | E5/3 E5/3',
+      },
+      B: {
+        roots: ['C3', 'G2', 'F2', 'E2', 'A2', 'G2', 'F2', 'E2'],
+        melody:
+          'B5/2 A5/1 G5/2 A5/1 | B5/3 E5/3 | D5/2 C5/1 B4/2 C5/1 | D5/3 G4/3 | ' +
+          'C5/1 B4/1 A4/1 B4/2 C5/1 | D5/2 C5/1 B4/2 A4/1 | G4/1 A4/1 B4/1 A4/1 G4/1 F4/1 | E5/3 E4/3',
+      },
+      C: {
+        roots: ['E2', 'E2', 'F2', 'E2'],
+        melody: 'r/6 | r/6 | r/3 E4/1 G4/1 B4/1 | r/6',
+      },
+    },
+    form: [
+      { section: 'C', lead: ['lute'] },
+      { section: 'A', lead: ['recorder', 'fiddle', 'recorder'] },
+      { section: 'B', lead: ['fiddle', 'recorder'], organum: true },
+      { section: 'A', lead: ['fiddle', 'fiddle', 'recorder'], organum: true },
+    ],
+    lute: {
+      layer: 'base',
+      pattern: [
+        { at: 0, above: 0, vel: 1 },
+        { at: 1, above: 7, vel: 0.45 },
+        { at: 2, above: 12, vel: 0.5 },
+        { at: 3, above: 0, vel: 0.85 },
+        { at: 4, above: 7, vel: 0.45 },
+        { at: 5, above: 12, vel: 0.5 },
+      ],
+    },
+    drone: { layer: 'base', vel: 0.32, battleVel: 0.58 },
+    drums: {
+      layer: 'battle',
+      tabor: [
+        { at: 0, vel: 1 },
+        { at: 2, vel: 0.4 },
+        { at: 3, vel: 0.75 },
+        { at: 4, vel: 0.35 },
+        { at: 5, vel: 0.5 },
+      ],
+      fill: [
+        { at: 0, vel: 1 },
+        { at: 1, vel: 0.5 },
+        { at: 2, vel: 0.55 },
+        { at: 3, vel: 0.85 },
+        { at: 4, vel: 0.6 },
+        { at: 4.5, vel: 0.5 },
+        { at: 5, vel: 0.9 },
+      ],
+      tambourine: [
+        { at: 1, vel: 0.4 },
+        { at: 3, vel: 0.3 },
+        { at: 5, vel: 0.45 },
+      ],
+    },
+    organumLayer: 'battle',
+  },
+
+  alba: {
+    id: 'alba',
+    bpm: 108,
+    meter: 3,
+    mode: { tonic: 'G', steps: DORIAN },
+    sections: {
+      A: {
+        roots: ['G2', 'G2', 'Bb2', 'F3', 'C3', 'D3', 'F3', 'G2'],
+        melody:
+          'D5/2 F5/1 | G5/1 F5/1 D5/1 | C5/2 Bb4/1 | A4/3 | ' +
+          'Bb4/1 C5/1 D5/1 | F5/2 E5/1 | D5/1 C5/1 Bb4/1 | G4/3',
+      },
+      B: {
+        roots: ['Bb2', 'F3', 'C3', 'D3', 'Bb2', 'C3', 'D3', 'G2'],
+        melody:
+          'G5/2 A5/1 | Bb5/1 A5/1 G5/1 | F5/2 D5/1 | E5/3 | ' +
+          'F5/1 G5/1 A5/1 | Bb5/2 A5/1 | G5/1 F5/1 D5/1 | A4/1 Bb4/1 D5/1',
+      },
+      C: {
+        roots: ['G2', 'Bb2', 'D3', 'G2'],
+        melody: 'r/3 | r/3 | r/1 G4/1 Bb4/1 | D5/2 r/1',
+      },
+    },
+    form: [
+      { section: 'C', lead: ['lute'] },
+      { section: 'A', lead: ['recorder', 'recorder', 'fiddle'] },
+      { section: 'B', lead: ['recorder', 'fiddle'], organum: true },
+      { section: 'A', lead: ['fiddle', 'recorder'], organum: true },
+    ],
+    lute: {
+      layer: 'base',
+      pattern: [
+        { at: 0, above: 0, vel: 0.95 },
+        { at: 0.5, above: 7, vel: 0.4 },
+        { at: 1, above: 12, vel: 0.5 },
+        { at: 1.5, above: 19, vel: 0.35 },
+        { at: 2, above: 12, vel: 0.45 },
+        { at: 2.5, above: 7, vel: 0.33 },
+      ],
+    },
+    drone: { layer: 'base', vel: 0.42, battleVel: 0.6 },
+    drums: {
+      layer: 'battle',
+      tabor: [
+        { at: 0, vel: 1 },
+        { at: 1, vel: 0.4 },
+        { at: 2, vel: 0.6 },
+      ],
+      fill: [
+        { at: 0, vel: 1 },
+        { at: 0.5, vel: 0.45 },
+        { at: 1, vel: 0.6 },
+        { at: 1.5, vel: 0.5 },
+        { at: 2, vel: 0.75 },
+        { at: 2.5, vel: 0.6 },
+      ],
+      bigDrum: [{ at: 0, vel: 0.85 }],
+      tambourine: [{ at: 2, vel: 0.4 }],
+    },
+    organumLayer: 'battle',
   },
 };
 

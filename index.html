@@ -6,7 +6,7 @@
     <title>Núcleo Eterno · Defiende el Núcleo, sabotea al rival</title>
     <meta
       name="description"
-      content="Hero survival en tiempo real: sesenta oleadas contra tu Núcleo mientras saboteas el del rival. Solo, 1v1, 2v2 o 3v3, en el navegador."
+      content="Hero survival en tiempo real: sesenta oleadas contra tu Núcleo mientras saboteas el del rival. Un árbol de ochenta y cuatro cartas. Solo, 1v1, 2v2 o 3v3, en el navegador."
     />
     <meta name="theme-color" content="#0b0906" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -59,12 +59,47 @@
             src="/landing/hero.jpg"
             srcset="/landing/hero-800.jpg 800w, /landing/hero-1280.jpg 1280w, /landing/hero-1920.jpg 1920w, /landing/hero.jpg 3840w"
             sizes="100vw"
-            alt="El Núcleo azul sobre su plinto mientras una oleada de monstruos avanza por el carril"
+            alt="El Núcleo azul sobre su plinto con la oleada de monstruos ya encima del héroe"
             width="1920"
             height="1080"
             fetchpriority="high"
             decoding="async"
           />
+          <!--
+            The loop sits ON TOP of that still, and the still stays the LCP.
+            No `src` here on purpose: the script attaches it after `load`, and
+            only when motion is wanted and the connection can afford it, so a
+            phone on a bad line gets the frame and nothing else. `aria-hidden`
+            because the img above already carries the description.
+
+            TWO elements, and no `loop` attribute on either. A single looping
+            video has to seek back to zero every lap, and that seek was
+            measured costing a 333 ms freeze a third of a second into each new
+            lap — the stall that got reported as "un parón". So they take turns:
+            one plays while the other sits paused at frame zero, already
+            decoded, and the handover is a crossfade. Nothing ever seeks while
+            it is on screen.
+          -->
+          <video
+            class="hero-video"
+            data-src="/landing/hero-loop.webm"
+            width="1920"
+            height="1080"
+            muted
+            playsinline
+            preload="none"
+            aria-hidden="true"
+          ></video>
+          <video
+            class="hero-video"
+            data-src="/landing/hero-loop.webm"
+            width="1920"
+            height="1080"
+            muted
+            playsinline
+            preload="none"
+            aria-hidden="true"
+          ></video>
         </div>
         <div class="hero-body">
           <h1 class="hero-title">
@@ -87,13 +122,14 @@
           <h2>Dos bases. Un carril. La oleada no espera.</h2>
           <p>
             Cada equipo defiende su propio Núcleo de la misma oleada, al mismo tiempo. Si la aguantas y el
-            rival no, ganas. Los monstruos entran cada treinta segundos estén como estén los anteriores, así
-            que lo que no mates se acumula.
+            rival no, ganas. La siguiente sale cuando se acaba el descanso, estén como estén los anteriores,
+            así que lo que no mates se acumula.
           </p>
           <ul class="premise-list">
             <li><b>12 vidas</b> por Núcleo. Cada monstruo que llega se lleva una.</li>
-            <li><b>60 oleadas</b> con jefes cada diez.</li>
-            <li><b>Muerte súbita</b> si las dos bases siguen en pie al final.</li>
+            <li><b>60 oleadas.</b> Desde la 50 bajan Generales, y bajan todos a la vez.</li>
+            <li><b>El descanso encoge</b> desde la oleada 40: de un minuto a diez segundos.</li>
+            <li><b>Prórroga:</b> si las dos bases pasan la 60, cada oleada es el doble de dura hasta que una cae.</li>
           </ul>
         </div>
         <figure class="premise-media reveal">
@@ -101,7 +137,7 @@
             src="/landing/battle.jpg"
             srcset="/landing/battle-800.jpg 800w, /landing/battle-1280.jpg 1280w, /landing/battle-1920.jpg 1920w, /landing/battle.jpg 3840w"
             sizes="(max-width: 900px) 100vw, 55vw"
-            alt="Docenas de monstruos peleando contra el héroe en el carril"
+            alt="Una oleada de monstruos rodeando al héroe al pie del Núcleo"
             width="1920"
             height="1080"
             loading="lazy"
@@ -124,12 +160,20 @@
             src="/landing/ultimate.jpg"
             srcset="/landing/ultimate-800.jpg 800w, /landing/ultimate-1280.jpg 1280w, /landing/ultimate-1920.jpg 1920w, /landing/ultimate.jpg 3840w"
             sizes="(max-width: 640px) 100vw, (max-width: 1000px) 100vw, 66vw"
-            alt="Un meteoro impactando sobre un grupo de monstruos"
+            alt="La onda de choque de Bulwark barriendo a los monstruos que lo rodean"
             width="1920"
             height="1080"
             loading="lazy"
             decoding="async"
           />
+        </article>
+
+        <article class="pillar pillar-note reveal">
+          <h3>Un árbol de cartas</h3>
+          <p>
+            Ochenta y cuatro cartas en cuatro ramas — fuego, hielo, rayo, veneno — con sus reacciones y
+            cincuenta y nueve evoluciones. Lo que dice una carta es lo que te da: sin topes escondidos.
+          </p>
         </article>
 
         <article class="pillar pillar-note reveal">
@@ -142,8 +186,8 @@
         <article class="pillar pillar-note reveal">
           <h3>Suena a fragua</h3>
           <p>
-            Música medieval generada en directo que sube con la oleada, y cada golpe, grito y campana
-            sintetizados en el navegador.
+            Seis piezas medievales generadas en directo, que se van turnando y suben con la oleada. Cada
+            golpe, grito y campana, sintetizados en el navegador.
           </p>
         </article>
 
@@ -170,9 +214,15 @@
         <h2 class="roster-title">Cuatro héroes, cuatro maneras de aguantar</h2>
         <div class="roster-rail">
           <article class="hero-card reveal" style="--card-primary: #2a3550; --card-accent: #c8a253">
-            <div class="hero-card-crest" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="34" height="34"><path d="M12 2 3 6v7c0 5 3.8 8.7 9 9.9 5.2-1.2 9-4.9 9-9.9V6l-9-4Zm0 2.4 6.8 3v5.6c0 3.7-2.7 6.6-6.8 7.7-4.1-1.1-6.8-4-6.8-7.7V7.4L12 4.4Z" /></svg>
-            </div>
+            <img
+              class="hero-card-art"
+              src="/landing/card-bulwark.jpg"
+              width="640"
+              height="640"
+              loading="lazy"
+              decoding="async"
+              alt="Bulwark, caballero con armadura de placas"
+            />
             <div class="hero-card-body">
               <h3>Bulwark</h3>
               <p class="hero-card-role">Tanque y control</p>
@@ -199,9 +249,15 @@
           </article>
 
           <article class="hero-card reveal" style="--card-primary: #3b2a52; --card-accent: #b98ce0">
-            <div class="hero-card-crest" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="34" height="34"><path d="M12 2 3 6v7c0 5 3.8 8.7 9 9.9 5.2-1.2 9-4.9 9-9.9V6l-9-4Zm0 2.4 6.8 3v5.6c0 3.7-2.7 6.6-6.8 7.7-4.1-1.1-6.8-4-6.8-7.7V7.4L12 4.4Z" /></svg>
-            </div>
+            <img
+              class="hero-card-art"
+              src="/landing/card-oracle.jpg"
+              width="640"
+              height="640"
+              loading="lazy"
+              decoding="async"
+              alt="Oracle, figura encapuchada de ojos ardientes"
+            />
             <div class="hero-card-body">
               <h3>Oracle</h3>
               <p class="hero-card-role">Daño de área</p>
@@ -228,9 +284,15 @@
           </article>
 
           <article class="hero-card reveal" style="--card-primary: #24402c; --card-accent: #c9b06a">
-            <div class="hero-card-crest" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="34" height="34"><path d="M12 2 3 6v7c0 5 3.8 8.7 9 9.9 5.2-1.2 9-4.9 9-9.9V6l-9-4Zm0 2.4 6.8 3v5.6c0 3.7-2.7 6.6-6.8 7.7-4.1-1.1-6.8-4-6.8-7.7V7.4L12 4.4Z" /></svg>
-            </div>
+            <img
+              class="hero-card-art"
+              src="/landing/card-talon.jpg"
+              width="640"
+              height="640"
+              loading="lazy"
+              decoding="async"
+              alt="Talon, arquero de capucha verde con su arco"
+            />
             <div class="hero-card-body">
               <h3>Talon</h3>
               <p class="hero-card-role">Daño sostenido</p>
@@ -257,9 +319,15 @@
           </article>
 
           <article class="hero-card reveal" style="--card-primary: #3a3320; --card-accent: #e6c469">
-            <div class="hero-card-crest" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="34" height="34"><path d="M12 2 3 6v7c0 5 3.8 8.7 9 9.9 5.2-1.2 9-4.9 9-9.9V6l-9-4Zm0 2.4 6.8 3v5.6c0 3.7-2.7 6.6-6.8 7.7-4.1-1.1-6.8-4-6.8-7.7V7.4L12 4.4Z" /></svg>
-            </div>
+            <img
+              class="hero-card-art"
+              src="/landing/card-vesper.jpg"
+              width="640"
+              height="640"
+              loading="lazy"
+              decoding="async"
+              alt="Vesper, sacerdotisa de blanco con aureola y farol"
+            />
             <div class="hero-card-body">
               <h3>Vesper</h3>
               <p class="hero-card-role">Apoyo y daño sagrado</p>
@@ -294,7 +362,7 @@
             src="/landing/map.jpg"
             srcset="/landing/map-800.jpg 800w, /landing/map-1280.jpg 1280w, /landing/map-1920.jpg 1920w, /landing/map.jpg 3840w"
             sizes="100vw"
-            alt="Vista amplia del mapa con las dos bases enfrentadas y el carril entre ellas"
+            alt="Vista amplia del mapa: las terrazas, el foso central y una base al fondo"
             width="1920"
             height="1080"
             loading="lazy"
@@ -302,12 +370,13 @@
           />
         </figure>
         <div class="online-body">
-          <h2 class="reveal">En línea, sin instalar nada</h2>
+          <h2 class="reveal">Solo o en línea, sin instalar nada</h2>
           <p class="reveal">
-            Crea una sala, comparte cuatro letras y juega. Si se te va la conexión, la partida se detiene y te
-            espera; cuando vuelves, sigue donde estaba.
+            Juega solo contra las oleadas, o crea una sala, comparte cuatro letras y juega con quien quieras.
+            Si se te va la conexión, la partida se detiene y te espera; cuando vuelves, sigue donde estaba.
           </p>
           <div class="modes">
+            <div class="mode reveal"><b>Solo</b><span>Tú contra las sesenta oleadas</span></div>
             <div class="mode reveal"><b>1v1</b><span>Tú contra el rival</span></div>
             <div class="mode reveal"><b>2v2</b><span>Dos Núcleos, dos frentes</span></div>
             <div class="mode reveal"><b>3v3</b><span>La oleada crece con vosotros</span></div>

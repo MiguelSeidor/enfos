@@ -5,8 +5,8 @@
  *
  * Image-to-3D generators return a single unrigged blob: no bones, no weights,
  * no animation. The obvious next step is an external auto-rigger, and that path
- * kept failing — Tripo's rig step errored outright, and Mixamo rejected the same
- * mesh at the marker stage. Both fail for the same underlying reason: a shield
+ * kept failing — one errored outright, and another rejected the same mesh at the
+ * marker stage. Both fail for the same underlying reason: a shield
  * and a hammer fused into the silhouette, on dense unclean topology, is not the
  * clean humanoid their detectors expect.
  *

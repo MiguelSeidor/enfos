@@ -33,11 +33,14 @@ import type {
 import { Faction, UnitKind } from '@/core/contracts';
 import { SIM_STEP } from '@/core/engine';
 import { cos, sin } from '@/core/detmath';
+import { clamp } from '@/core/mathx';
 import { TerrainKey } from '@/core/services';
+import { MAP_HALF } from '@/world/layout';
 import type { CombatModule } from './combat';
+import { nearestFooting, strideToward } from './footing';
 import type { MatchModule } from './match';
 import { runtimeOf, type UnitModule } from './units';
-import { SUMMON_COST } from '@/economy/items';
+import { SUMMON_COOLDOWN, SUMMON_COST } from '@/economy/items';
 import { planWave } from './waves';
 import { BOSSES } from './defs';
 
@@ -56,6 +59,8 @@ const SUMMON_COUNT = 10;
 const SUMMON_SECONDS = 60;
 /** Spread of the pack around the chosen spot, in metres. */
 const SUMMON_SPREAD = 3.2;
+/** Sitio que se le deja a cada uno al ponerlo en el suelo: el radio del más ancho. */
+const SUMMON_BODY = 1;
 
 const HEX_DAMAGE = -0.2;
 
@@ -101,6 +106,8 @@ export class SabotageModule implements GameModule {
   private readonly spawns: PendingSpawn[] = [];
   /** Elites owed to a team whose field was empty when the sabotage landed. */
   private readonly pendingElites = new Map<TeamId, number>();
+  /** Tic desde el que cada héroe puede volver a convocar. */
+  private readonly summonReadyAt = new Map<EntityId, number>();
   laneCount = 1;
 
   constructor(
@@ -138,7 +145,7 @@ export class SabotageModule implements GameModule {
     const hero = this.ctx.match.heroes.get(heroId)!;
     const from = hero.team as TeamId;
     const id = sabotageId as SabotageId;
-    if (!(id in NAMES)) return { ok: false, reason: 'Sabotaje desconocido' };
+    if (!Object.hasOwn(NAMES, id)) return { ok: false, reason: 'Sabotaje desconocido' };
 
     for (const to of this.match.rivalsOf(from)) {
       switch (id) {
@@ -163,6 +170,11 @@ export class SabotageModule implements GameModule {
     return { ok: true };
   }
 
+  /** Segundos que le faltan a este héroe para poder convocar otra vez; 0 si ya puede. */
+  summonCooldownLeft(heroId: EntityId): number {
+    return Math.max(0, ((this.summonReadyAt.get(heroId) ?? 0) - this.ctx.clock.tick) * SIM_STEP);
+  }
+
   /**
    * Conjures a pack of ten where the player pointed.
    *
@@ -184,9 +196,15 @@ export class SabotageModule implements GameModule {
    * is buying a preview of what is about to arrive, which is what makes the
    * defensive use a read on the match instead of a lottery.
    */
-  summon(heroId: EntityId, pos: Vec2): { ok: boolean; reason?: string } {
+  summon(heroId: EntityId, spot: Vec2): { ok: boolean; reason?: string } {
+    // El corro entero dentro del mapa. El ratón no llega a apuntar fuera, pero
+    // una orden escrita a mano sí, y lo que nace fuera no lo alcanza nadie.
+    const edge = MAP_HALF - SUMMON_SPREAD * 2;
+    const pos = { x: clamp(spot.x, -edge, edge), z: clamp(spot.z, -edge, edge) };
     const hero = this.ctx.match.heroes.get(heroId);
     if (!hero || !hero.alive) return { ok: false, reason: 'Sin héroe' };
+    const wait = this.summonCooldownLeft(heroId);
+    if (wait > 0) return { ok: false, reason: `Aún no puedes convocar, faltan ${Math.ceil(wait)} s` };
     if (hero.influence < SUMMON_COST) return { ok: false, reason: 'Influencia insuficiente' };
 
     // Never a boss wave: ten dragons for 220 influence would end the match.
@@ -206,7 +224,13 @@ export class SabotageModule implements GameModule {
     const mine = rival === undefined || Math.sign(pos.x) === homeSign || pos.x === 0;
     const siteTeam: TeamId = mine ? team : rival;
 
+    // Se señala donde se quiera, también a lo alto de un risco. El corro se
+    // forma en el suelo más cercano, y ninguno nace al otro lado de una pared.
+    const terrain = this.ctx.services.get(TerrainKey);
+    const center = nearestFooting(terrain, pos, SUMMON_BODY);
+
     hero.influence -= SUMMON_COST;
+    this.summonReadyAt.set(heroId, this.ctx.clock.tick + Math.round(SUMMON_COOLDOWN / SIM_STEP));
     const until = this.ctx.clock.tick + Math.round(SUMMON_SECONDS / SIM_STEP);
     const ids: EntityId[] = [];
     for (let i = 0; i < SUMMON_COUNT; i++) {
@@ -214,10 +238,11 @@ export class SabotageModule implements GameModule {
       // A ring, so ten bodies do not arrive inside one another and spend their
       // first second pushing apart.
       const a = (i / SUMMON_COUNT) * Math.PI * 2;
-      const at = {
-        x: pos.x + cos(a) * SUMMON_SPREAD,
-        z: pos.z + sin(a) * SUMMON_SPREAD,
+      const ring = {
+        x: center.x + cos(a) * SUMMON_SPREAD,
+        z: center.z + sin(a) * SUMMON_SPREAD,
       };
+      const at = strideToward(terrain, center, ring, SUMMON_BODY);
       const unit = this.units.spawnEnemy(pick.defKey, at, siteTeam, plan.difficulty);
       const runtime = runtimeOf(unit.id);
       if (runtime) {
@@ -484,23 +509,36 @@ export class SabotageModule implements GameModule {
   }
 
   saveState(): unknown {
-    return { effects: this.effects, spawns: this.spawns, pendingElites: this.pendingElites };
+    return {
+      effects: this.effects,
+      spawns: this.spawns,
+      pendingElites: this.pendingElites,
+      summonReadyAt: this.summonReadyAt,
+    };
   }
 
   loadState(state: unknown): void {
-    const s = state as { effects: TimedEffect[]; spawns: PendingSpawn[]; pendingElites: Map<TeamId, number> };
+    const s = state as {
+      effects: TimedEffect[];
+      spawns: PendingSpawn[];
+      pendingElites: Map<TeamId, number>;
+      summonReadyAt: Map<EntityId, number>;
+    };
     this.effects.length = 0;
     this.effects.push(...s.effects);
     this.spawns.length = 0;
     this.spawns.push(...s.spawns);
     this.pendingElites.clear();
     for (const [team, count] of s.pendingElites) this.pendingElites.set(team, count);
+    this.summonReadyAt.clear();
+    for (const [id, tick] of s.summonReadyAt) this.summonReadyAt.set(id, tick);
   }
 
   dispose(): void {
     this.effects.length = 0;
     this.spawns.length = 0;
     this.pendingElites.clear();
+    this.summonReadyAt.clear();
   }
 }
 

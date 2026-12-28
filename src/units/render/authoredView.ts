@@ -29,9 +29,20 @@ import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import type { ClipId } from '../anim/clips';
 import type { AuthoredCharacter } from '../build/authoredCharacter';
+import { dress, type BodyLook } from './bodyLook';
 
 /** Clips that repeat. Everything else runs once and holds its last frame. */
 const LOOPING: ReadonlySet<ClipId> = new Set<ClipId>(['idle', 'walk', 'run']);
+
+/**
+ * Lo que puede durar una caída, en segundos.
+ *
+ * El cadáver se retira a los 1,6 s y los esqueletos traen una muerte de dos: se
+ * desvanecían a medio desplomar. Las que son más largas se aceleran hasta caber.
+ */
+const DEATH_FITS = 1.15;
+/** Cuánto dura el retroceso de encajar un golpe. */
+const RECOIL_SECONDS = 0.18;
 
 export class AuthoredView {
   readonly group = new THREE.Group();
@@ -48,6 +59,16 @@ export class AuthoredView {
   private readonly worldScale: number;
   /** Metres per second each locomotion clip was authored for. */
   private readonly paceOf = new Map<ClipId, number>();
+  private readonly body: THREE.Object3D;
+  private readonly bodyYaw: number;
+  private readonly skins: { mesh: THREE.SkinnedMesh; base: THREE.Material | THREE.Material[] }[] = [];
+  private look: BodyLook = 'normal';
+  private flash = 0;
+  private recoil = 0;
+  private recoilX = 0;
+  private recoilZ = 0;
+  /** Helado: la figura se queda clavada en el gesto que estuviera haciendo. */
+  frozen = false;
   /** Whether this one is currently hidden. See `setConcealed`. */
   private concealed = false;
   private readonly rootRest = new THREE.Vector3();
@@ -76,12 +97,15 @@ export class AuthoredView {
     const root: THREE.Object3D = cloneSkinned(source.root);
     this.group.add(root);
     this.group.scale.setScalar(scale);
+    this.body = root;
+    this.bodyYaw = root.rotation.y;
 
     let mesh: THREE.SkinnedMesh | null = null;
     root.traverse((o: THREE.Object3D) => {
       const s = o as THREE.SkinnedMesh;
       if (!s.isSkinnedMesh) return;
       if (!mesh) mesh = s;
+      this.skins.push({ mesh: s, base: s.material });
       s.castShadow = true;
       s.receiveShadow = true;
       // Cull, but against a sphere with a lot of slack. The bind pose is a
@@ -190,7 +214,10 @@ export class AuthoredView {
 
     this.current = next;
     this.currentId = clip;
-    this.remaining = looping ? Infinity : next.getClip().duration;
+    const length = next.getClip().duration;
+    const hurry = clip === 'death' ? Math.max(1, length / DEATH_FITS) : 1;
+    if (!looping) next.timeScale = hurry;
+    this.remaining = looping ? Infinity : length / hurry;
     this.animator.isFinished = looping;
   }
 
@@ -238,7 +265,7 @@ export class AuthoredView {
   /**
    * The same number, for a clip whose root never moves, from its stride.
    *
-   * ActorCore's locomotion ships genuinely in place: Bulwark's walk has a hip
+   * Some locomotion ships genuinely in place: Bulwark's walk has a hip
    * travel of exactly zero AND a planted foot that does not slide, so there
    * is no ground speed recorded anywhere in it. Following the planted foot --
    * the obvious idea, and the first one tried -- returns 0.014 m/s, which is
@@ -302,6 +329,7 @@ export class AuthoredView {
    */
   setSpeed(speed: number): void {
     if (!this.current) return;
+    if (this.currentId === 'death') return;
     if (this.currentId !== 'walk' && this.currentId !== 'run') {
       this.current.timeScale = 1;
       return;
@@ -313,7 +341,56 @@ export class AuthoredView {
     this.current.timeScale = THREE.MathUtils.clamp(speed / pace, 0.6, 3.2);
   }
 
+  /** Con qué aspecto se pinta mientras no haya un destello de golpe encima. */
+  setLook(look: BodyLook): void {
+    if (look === this.look) return;
+    this.look = look;
+    if (this.flash <= 0) this.wear(look);
+  }
+
+  /**
+   * Encaja un golpe que viene de (dx, dz), en el plano del mundo.
+   *
+   * Destello corto y el cuerpo que cede hacia el otro lado. No es la animación
+   * de recibir daño, que dura siete décimas: con seis golpes por segundo no
+   * terminaría nunca y nadie atacaría. Esto se suma a lo que esté haciendo.
+   */
+  struck(dx: number, dz: number, strength = 1): void {
+    if (this.flash <= 0) this.wear('golpe');
+    this.flash = 0.07;
+    if (this.frozen) return;
+    const length = Math.hypot(dx, dz);
+    if (length < 1e-4) return;
+    // Al marco del cuerpo: el grupo ya está girado hacia donde mira.
+    const yaw = this.group.rotation.y;
+    const s = Math.sin(yaw);
+    const c = Math.cos(yaw);
+    const wx = dx / length;
+    const wz = dz / length;
+    this.recoilX = (wx * s + wz * c) * strength;
+    this.recoilZ = -(wx * c - wz * s) * strength;
+    this.recoil = 1;
+  }
+
+  private wear(look: BodyLook): void {
+    for (const skin of this.skins) skin.mesh.material = dress(skin.base, look);
+  }
+
+  private settle(dt: number): void {
+    if (this.flash > 0) {
+      this.flash -= dt;
+      if (this.flash <= 0) this.wear(this.look);
+    }
+    if (this.recoil > 0) {
+      this.recoil = Math.max(0, this.recoil - dt / RECOIL_SECONDS);
+      const k = this.recoil * this.recoil * 0.2;
+      this.body.rotation.set(this.recoilX * k, this.bodyYaw, this.recoilZ * k);
+    }
+  }
+
   update(dt: number): void {
+    this.settle(dt);
+    if (this.frozen) return;
     this.mixer.update(dt);
     for (const n of this.nudges) {
       // Only ever applied to what the CLIP wrote. A finished, clamped action

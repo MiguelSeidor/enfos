@@ -45,6 +45,7 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { DEG } from '@/core/mathx';
 import type { AtmosphereSettings } from './effects/atmosphere';
 import type { GradePreset } from './effects/grade';
+import { fx } from './fx';
 
 export interface MoodPreset {
   readonly id: string;
@@ -325,6 +326,10 @@ export class LightRig {
     this.fill.color.setHex(mood.fill.sky, THREE.SRGBColorSpace);
     this.fill.groundColor.setHex(mood.fill.ground, THREE.SRGBColorSpace);
     this.fill.intensity = mood.fill.intensity;
+
+    fx.sunDir.value.copy(this.sunDirection);
+    fx.sunColor.value.copy(this.key.color).multiplyScalar(this.key.intensity);
+    fx.skyColor.value.copy(this.fill.color);
 
     this.refreshEnvironment();
   }

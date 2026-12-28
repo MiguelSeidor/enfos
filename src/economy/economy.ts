@@ -22,6 +22,7 @@ import {
   type EconomyService,
 } from '@/core/services';
 import { dist2 } from '@/core/mathx';
+// The project's own pow, not Math.pow: this price is simulation state and
 import { landmark } from '@/world/layout';
 import {
   findItem,
@@ -62,6 +63,16 @@ const REMOTE_SHOPS: ReadonlySet<ShopKind> = new Set<ShopKind>(['sabotage']);
  * hero holding a lane while the other fetches, and the fetching is the cost.
  */
 const HANDOVER_RANGE = 6;
+
+/**
+ * What the counter pays for a used item.
+ *
+ * Half, and not more, because the shop is the only sink gold has and a full
+ * refund would turn every purchase into a loan: buy the boots for the wave
+ * you need them, sell them back, buy the staff. Half makes committing to a
+ * build cost something, which is the whole point of there being a build.
+ */
+const SELL_RATE = 0.5;
 
 /** An item lying on the ground, waiting for someone to pick it up. */
 export interface Drop {
@@ -122,7 +133,7 @@ export class EconomyModule implements GameModule {
         return (currency === 'gold' ? hero.gold : hero.influence) >= cost;
       },
       buyItem: (heroId, itemId) => this.buy(heroId, itemId).ok,
-      sellItem: () => false,
+      sellItem: (heroId, itemId) => this.sell(heroId, itemId).ok,
       launchSabotage: (heroId, sabotageId) => this.buy(heroId, sabotageId).ok,
     };
     ctx.services.register(EconomyKey, service);
@@ -224,8 +235,14 @@ export class EconomyModule implements GameModule {
     }
 
     from.items.splice(at, 1);
+    // The modifiers travel with the item. Without this the giver kept the
+    // armour of a breastplate they no longer carried and the receiver got a
+    // picture of one, which is the sort of bug that is invisible until
+    // somebody wonders why trading gear does nothing.
+    this.unequip(from, item);
     if (this.canTake(to, itemId)) {
       to.items.push(itemId);
+      this.equip(to, item);
       this.ctx.bus.emit('ui:notify', {
         text: `Has recibido ${item.name}`, severity: 'info', heroId: to.id,
       });
@@ -241,6 +258,109 @@ export class EconomyModule implements GameModule {
       });
     }
     return { ok: true };
+  }
+
+  /**
+   * Sells one carried item back to the hero shop for half its price.
+   *
+   * At the counter only. Selling from the lane would make the inventory a
+   * wallet -- walk out with six items, convert whichever one stopped being
+   * useful into gold mid-wave -- and the walk home is the cost that makes
+   * what you carry a decision.
+   */
+  sell(heroId: EntityId, itemId: string): PurchaseResult {
+    const hero = this.ctx.match.heroes.get(heroId);
+    if (!hero) return { ok: false, reason: 'Sin héroe' };
+    if (!hero.alive) return { ok: false, reason: 'Estás caído' };
+    if (!this.canUse(hero, 'hero')) return { ok: false, reason: 'Acércate a la tienda' };
+
+    const item = findItem(itemId);
+    if (!item) return { ok: false, reason: 'Objeto desconocido' };
+    if (item.kind !== 'gear' && item.kind !== 'potion') {
+      return { ok: false, reason: 'Eso no se puede vender' };
+    }
+    const at = hero.items.indexOf(itemId);
+    if (at < 0) return { ok: false, reason: 'No lo llevas' };
+
+    hero.items.splice(at, 1);
+    this.unequip(hero, item);
+    const refund = Math.floor(item.cost * SELL_RATE);
+    hero.gold += refund;
+    this.ctx.bus.emit('economy:gold', {
+      heroId,
+      delta: refund,
+      total: hero.gold,
+      reason: 'venta',
+    });
+    this.ctx.bus.emit('ui:notify', {
+      text: `Vendido: ${item.name} (+${refund})`, severity: 'info', heroId,
+    });
+    return { ok: true };
+  }
+
+  /**
+   * Puts one carried item on the ground where the hero stands.
+   *
+   * The other half of `pickUp`, which has existed since handovers did and had
+   * nothing that could ever create a drop except a handover to a full
+   * inventory. A player who wants to pass something to an ally who is not
+   * standing next to them, or simply to free a slot, had no move at all.
+   */
+  dropItem(heroId: EntityId, itemId: string): PurchaseResult {
+    const hero = this.ctx.match.heroes.get(heroId);
+    if (!hero) return { ok: false, reason: 'Sin héroe' };
+    if (!hero.alive) return { ok: false, reason: 'Estás caído' };
+
+    const item = findItem(itemId);
+    if (!item) return { ok: false, reason: 'Objeto desconocido' };
+    if (item.kind !== 'gear' && item.kind !== 'potion') {
+      return { ok: false, reason: 'Eso no se puede soltar' };
+    }
+    const at = hero.items.indexOf(itemId);
+    if (at < 0) return { ok: false, reason: 'No lo llevas' };
+
+    hero.items.splice(at, 1);
+    this.unequip(hero, item);
+    this.drops.push({
+      id: this.nextDropId++,
+      itemId,
+      pos: { x: hero.pos.x, z: hero.pos.z },
+      team: hero.team,
+    });
+    this.ctx.bus.emit('ui:notify', {
+      text: `Soltado: ${item.name}`, severity: 'info', heroId,
+    });
+    return { ok: true };
+  }
+
+  /**
+   * Takes an item's modifiers back off a hero.
+   *
+   * Gear is unique, so matching on the modifier's `sourceId` can only ever
+   * remove this item's own. Potions carry none and fall out at the first line.
+   */
+  private unequip(hero: HeroState, item: ShopItem): void {
+    if (item.modifiers.length === 0) return;
+    const sources = new Set(item.modifiers.map((m) => m.sourceId));
+    for (let i = hero.modifiers.length - 1; i >= 0; i--) {
+      if (sources.has(hero.modifiers[i]!.sourceId)) hero.modifiers.splice(i, 1);
+    }
+    this.combat.recomputeStats(hero);
+    // Losing the item lowers the ceiling; the bar follows it down rather than
+    // sitting above its own maximum.
+    hero.health = Math.min(hero.health, hero.stats.maxHealth);
+    hero.mana = Math.min(hero.mana, hero.stats.maxMana);
+  }
+
+  /**
+   * Puts an item's modifiers onto whoever is now carrying it.
+   *
+   * `applyItem` cannot be used for this: a potion's entry is a `restore`, so
+   * applying it would drink the thing the moment it changed hands.
+   */
+  private equip(hero: HeroState, item: ShopItem): void {
+    if (item.kind !== 'gear') return;
+    this.applyItem(hero, item);
   }
 
   /**
@@ -275,6 +395,8 @@ export class EconomyModule implements GameModule {
     if (!this.canTake(hero, drop.itemId)) return { ok: false, reason: 'Inventario lleno' };
     this.drops.splice(at, 1);
     hero.items.push(drop.itemId);
+    const item = findItem(drop.itemId);
+    if (item) this.equip(hero, item);
     return { ok: true };
   }
 

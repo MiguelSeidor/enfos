@@ -3250,6 +3250,58 @@ const prowler: CharacterDef = {
   visual: visual('creep.prowler', 'quadruped-long-back-tail', WOLF_PALETTE, 1, ['leather', 'skin']),
 };
 
+// ──────────────────────────────────────────────────────────────────────────────
+// 13-17. Los paquetes nuevos de KayKit
+//
+// Five creatures from the Skeletons pack and from Mystery Monthly Series 6,
+// all of them authored art. See `tools/kaykit-to-character.mjs` for the bake
+// and AUTHORED_MANIFEST for which GLB each one loads.
+//
+// They are spreads of the nearest existing creep because the procedural body
+// is only ever drawn if the download fails. What is NOT borrowed is the
+// descriptor: each gets its own `rigId`, for the reason written against the
+// Rompehuesos above.
+
+/** Hooded, leaf-cloaked, spear and a flower-painted shield. */
+const bramble: CharacterDef = {
+  ...cleaver,
+  id: 'creep.bramble',
+  name: 'Guardi\u00e1n de zarzas',
+  visual: visual('creep.bramble', 'hooded-leaf-cloak-spear-shield', ORC_PALETTE, 1, ['skin', 'leather']),
+};
+
+/** A blue bird a head shorter than a man, with a sword as long as it is. */
+const corvus: CharacterDef = {
+  ...cleaver,
+  id: 'creep.corvus',
+  name: 'Espadach\u00edn avial',
+  visual: visual('creep.corvus', 'beaked-biped-crest-longsword', GOBLIN_PALETTE, 1, ['skin', 'leather']),
+};
+
+/** White plate over a machine, and a katana. */
+const automaton: CharacterDef = {
+  ...bastion,
+  id: 'creep.automaton',
+  name: 'Aut\u00f3mata 4-GTN',
+  visual: visual('creep.automaton', 'plated-automaton-katana', MAGE_PALETTE, 1, ['steel', 'cloth']),
+};
+
+/** Horned skull, slab shoulders, an axe meant for two hands. */
+const ossuary: CharacterDef = {
+  ...bastion,
+  id: 'creep.ossuary',
+  name: 'G\u00f3lem de hueso',
+  visual: visual('creep.ossuary', 'horned-bone-golem-greataxe', OGRE_PALETTE, 1, ['bone', 'steel']),
+};
+
+/** Skull in a purple robe, staff topped with another skull. */
+const necromancer: CharacterDef = {
+  ...hexwright,
+  id: 'creep.necromancer',
+  name: 'Nigromante',
+  visual: visual('creep.necromancer', 'robed-skull-skullstaff', MAGE_PALETTE, 1, ['cloth', 'bone']),
+};
+
 export const CHARACTERS: readonly CharacterDef[] = [
   bulwark,
   oracle,
@@ -3262,6 +3314,11 @@ export const CHARACTERS: readonly CharacterDef[] = [
   breaker,
   prowler,
   hexwright,
+  bramble,
+  corvus,
+  automaton,
+  ossuary,
+  necromancer,
   titan,
 ];
 
