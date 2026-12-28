@@ -752,13 +752,12 @@
 .sim-lane.is-rayo .sim-lane-label { color: #d6c45c; }
 .sim-lane.is-veneno .sim-lane-label { color: #7ab45e; }
 
-/* La ficha, ya como nodo: tamaño fijo y sitio fijo. El tamaño tiene que ser
-   el mismo que `TILE_W`/`TILE_H` en simulator.ts, que es quien coloca. */
+/* La ficha, ya como nodo. El ancho tiene que ser el mismo que `TILE_W` en
+   simulator.ts, que es quien coloca; el alto lo pone él, medido para que quepa
+   el texto entero. */
 .sim-card.is-node {
   position: absolute;
   width: 168px;
-  height: 104px;
-  overflow: hidden;
   padding: 8px 9px;
   gap: 4px;
   background: linear-gradient(180deg, rgba(26, 22, 16, 0.96) 0%, rgba(12, 10, 7, 0.96) 100%);
@@ -769,16 +768,153 @@
   font-size: 12px;
 }
 
-/* Dos líneas de texto y lo que no quepa se corta: el resto lo dice el aviso
-   al pasar por encima. Un nodo de árbol es un icono y un nombre. */
 .sim-card.is-node p {
   font-size: 10.5px;
   line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  -webkit-box-orient: vertical;
+}
+
+/* Donde se miden las fichas antes de colocarlas. */
+.sim-banco {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* ── La carta entera ─────────────────────────────────────────────
+ *
+ * Con el ratón, junto a la ficha señalada; con el dedo, una hoja abajo. El
+ * árbol se abre a media escala, donde la letra de una ficha no se lee: aquí se
+ * lee siempre, esté el zoom como esté. */
+.sim-ficha {
+  position: absolute;
+  z-index: 5;
+  width: 320px;
+  box-sizing: border-box;
+  max-height: calc(100% - 16px);
+  padding: 12px 14px 13px;
   overflow: hidden;
+  pointer-events: none;
+  color: var(--ui-text);
+  background: linear-gradient(180deg, #1c1811 0%, #0c0a07 100%);
+  border: 1px solid var(--ui-gold-dim);
+  border-radius: 3px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.7);
+}
+
+.sim-ficha.is-hidden {
+  display: none;
+}
+
+.sim-ficha.is-fuego { border-left: 3px solid #d8742f; }
+.sim-ficha.is-hielo { border-left: 3px solid #6fb6d8; }
+.sim-ficha.is-rayo { border-left: 3px solid #d8c04a; }
+.sim-ficha.is-veneno { border-left: 3px solid #7fae55; }
+
+.sim-ficha-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--ui-edge);
+}
+
+.sim-ficha-head strong {
+  flex: 1;
+  font-family: var(--ui-display);
+  font-size: 17px;
+  letter-spacing: 0.03em;
+  color: var(--ui-gold-bright);
+}
+
+.sim-ficha-head em {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--ui-text-dim);
+}
+
+.sim-ficha-rangos {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 7px;
+}
+
+.sim-ficha-rango {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  gap: 4px;
+  padding: 6px 7px;
+  border-radius: 2px;
+}
+
+.sim-ficha-rango b {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ui-gold-text);
+}
+
+.sim-ficha-rango p,
+.sim-ficha-evo,
+.sim-ficha-aviso {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.sim-ficha-rango span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ui-gold-bright);
+}
+
+.sim-ficha-rango.is-held { background: rgba(255, 255, 255, 0.05); }
+.sim-ficha-rango.is-next { background: rgba(200, 162, 83, 0.15); }
+
+.sim-ficha-evo,
+.sim-ficha-aviso {
+  margin-top: 8px;
+  padding: 0 7px;
+}
+
+.sim-ficha-evo b { color: var(--ui-gold-bright); }
+.sim-ficha-aviso { color: var(--ui-gold-text); }
+
+.sim-ficha.is-hoja {
+  left: 50%;
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  pointer-events: auto;
+}
+
+/* Los botones se quedan a la vista aunque la carta sea más alta que la pantalla. */
+.sim-ficha-foot {
+  position: sticky;
+  bottom: -13px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 10px -14px -13px;
+  padding: 8px 14px 10px;
+  background: #0c0a07;
+  border-top: 1px solid var(--ui-edge);
+}
+
+.sim-ficha-foot .menu-btn {
+  width: auto;
+  min-height: 44px;
+  margin: 0;
+}
+
+.sim-ficha-foot .sim-ficha-elegir {
+  color: #120f09;
+  background: var(--ui-gold);
+  border-color: var(--ui-gold-bright);
 }
 
 .sim-card.is-node .sim-rank-next,

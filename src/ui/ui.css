@@ -1695,6 +1695,14 @@ button.res:active {
   text-shadow: 0 2px 5px #000;
 }
 
+.hud-downed em {
+  margin-top: 0.3rem;
+  font-style: normal;
+  font-size: 0.8rem;
+  color: var(--ui-gold-text);
+  text-shadow: 0 2px 5px #000;
+}
+
 .ability {
   position: relative;
   width: 3.5rem;

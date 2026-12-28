@@ -201,7 +201,8 @@ export class SabotageModule implements GameModule {
     const edge = MAP_HALF - SUMMON_SPREAD * 2;
     const pos = { x: clamp(spot.x, -edge, edge), z: clamp(spot.z, -edge, edge) };
     const hero = this.ctx.match.heroes.get(heroId);
-    if (!hero || !hero.alive) return { ok: false, reason: 'Sin héroe' };
+    // Caído también: convocar es del jugador, no del cuerpo de su héroe.
+    if (!hero) return { ok: false, reason: 'Sin héroe' };
     const wait = this.summonCooldownLeft(heroId);
     if (wait > 0) return { ok: false, reason: `Aún no puedes convocar, faltan ${Math.ceil(wait)} s` };
     if (hero.influence < SUMMON_COST) return { ok: false, reason: 'Influencia insuficiente' };

@@ -149,7 +149,13 @@ const FAMILY_LABEL: Record<SimFamily, string> = {
 //  - **ancho**: dentro de un carril y una fila, los hermanos se reparten; si
 //    no caben, se parte en varias filas.
 
-/** Lo que mide una ficha del árbol, y el aire entre fichas. */
+/**
+ * Lo que mide una ficha del árbol, y el aire entre fichas.
+ *
+ * El alto es el de partida: al abrir se mide lo que ocupa cada una con su texto
+ * entero y cada fila toma el de la más alta. Con un alto fijo de 104 se cortaba
+ * el texto de 56 de las 84 cartas.
+ */
 const TILE_W = 168;
 const TILE_H = 104;
 const GAP_X = 18;
@@ -169,7 +175,7 @@ interface Lane {
 }
 
 interface TreeLayout {
-  at: Map<string, { x: number; y: number }>;
+  at: Map<string, { x: number; y: number; h: number }>;
   /** En qué carril cayó cada nodo. Decide si su línea se pinta o se guarda. */
   lane: Map<string, string>;
   edges: { from: string; to: string }[];
@@ -241,6 +247,18 @@ export class DraftSimulator {
   private fitted = false;
   private build!: HTMLElement;
   private subtitle!: HTMLElement;
+  /** El alto que necesita cada carta para que no se corte nada. */
+  private altos = new Map<string, number>();
+  /**
+   * La carta entera: todos sus rangos con sus números, y lo que pide.
+   *
+   * Con el ratón sale al lado de la ficha señalada. Con el dedo no hay "pasar
+   * por encima", así que tocar una ficha la abre abajo, con su botón de elegir.
+   */
+  private ficha!: HTMLElement;
+  private fichaDe: string | null = null;
+  /** Si el último toque en el árbol fue con el dedo. */
+  private conDedo = false;
 
   constructor(opts: {
     heroes: SimHero[];
@@ -378,6 +396,7 @@ export class DraftSimulator {
       // ventanilla se quedaba con el clic y los tres botones no hacían nada
       // --- un fallo que no da error y que sólo sale si se mira la pantalla.
       const sobre = e.target as HTMLElement;
+      this.conDedo = e.pointerType !== 'mouse';
       arrastrado = false;
       if (sobre.closest('.sim-zoom')) return;
       arrastre = { x: e.clientX, y: e.clientY, vx: this.view.x, vy: this.view.y, id: e.pointerId };
@@ -409,6 +428,7 @@ export class DraftSimulator {
         }
         if (Math.hypot(e.clientX - arrastre.x, e.clientY - arrastre.y) < 8) return;
         arrastrado = true;
+        this.cierraFicha();
         this.treeView.setPointerCapture(e.pointerId);
         this.treeView.classList.add('is-dragging');
       }
@@ -433,7 +453,17 @@ export class DraftSimulator {
     right.append(this.build);
 
     body.append(left, centre, right);
-    this.root.append(head, body);
+    this.ficha = document.createElement('div');
+    this.ficha.className = 'sim-ficha is-hidden';
+    this.root.append(head, body, this.ficha);
+    // Tocar fuera de la hoja la cierra.
+    this.root.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (this.ficha.classList.contains('is-hoja') && !this.ficha.contains(e.target as Node)) this.cierraFicha();
+      },
+      true,
+    );
   }
 
   // ── State ──────────────────────────────────────────────────────────────────
@@ -643,6 +673,11 @@ export class DraftSimulator {
     this.renderSlots();
     this.renderCatalogue();
     this.renderBuild();
+    // Al coger una carta con el ratón encima, su ficha sigue ahí: que diga ya
+    // el rango nuevo.
+    const de = this.fichaDe;
+    if (de && !this.ficha.classList.contains('is-hoja') && this.tileOf(de)) this.abreFicha(de, false);
+    else this.cierraFicha();
   }
 
   private renderSlots(): void {
@@ -813,8 +848,21 @@ export class DraftSimulator {
       tile.dataset.cardId = card.id;
       tile.style.left = `${at.x}px`;
       tile.style.top = `${at.y}px`;
-      tile.addEventListener('pointerenter', () => this.showFarEdges(card.id));
-      tile.addEventListener('pointerleave', () => this.showFarEdges(null));
+      tile.style.height = `${at.h}px`;
+      tile.addEventListener('pointerenter', (e) => {
+        this.showFarEdges(card.id);
+        if (e.pointerType === 'mouse' && e.buttons === 0) this.abreFicha(card.id, false);
+      });
+      tile.addEventListener('pointerleave', (e) => {
+        this.showFarEdges(null);
+        if (e.pointerType === 'mouse') this.cierraFicha();
+      });
+      tile.addEventListener('focus', () => {
+        if (tile.matches(':focus-visible')) this.abreFicha(card.id, false);
+      });
+      tile.addEventListener('blur', () => {
+        if (!this.ficha.classList.contains('is-hoja')) this.cierraFicha();
+      });
       this.treeCanvas.appendChild(tile);
     }
 
@@ -829,7 +877,7 @@ export class DraftSimulator {
     const a = l.at.get(e.from)!;
     const b = l.at.get(e.to)!;
     const x1 = a.x + TILE_W / 2;
-    const y1 = a.y + TILE_H;
+    const y1 = a.y + a.h;
     const x2 = b.x + TILE_W / 2;
     const y2 = b.y;
     const medio = (y1 + y2) / 2;
@@ -862,9 +910,153 @@ export class DraftSimulator {
       const path = this.edgePath(l, e, true);
       path.classList.add('is-far');
       this.treeFar.appendChild(path);
-      const padre = this.treeCanvas.querySelector(`.sim-card.is-node[data-card-id="${e.from}"]`);
-      padre?.classList.add('is-parent');
+      this.tileOf(e.from)?.classList.add('is-parent');
     }
+  }
+
+  private tileOf(cardId: string): HTMLElement | null {
+    return this.treeCanvas.querySelector<HTMLElement>(`.sim-card.is-node[data-card-id="${cardId}"]`);
+  }
+
+  // ── La carta entera ─────────────────────────────────────────────
+
+  private cierraFicha(): void {
+    this.fichaDe = null;
+    this.ficha.classList.add('is-hidden');
+  }
+
+  /** `hoja`: abajo del todo y con botones, para el dedo. Si no, junto a su ficha. */
+  private abreFicha(cardId: string, hoja: boolean): void {
+    const card = this.byId.get(cardId);
+    if (!card) return;
+    const wave = this.active;
+    const ranks = this.ranksBefore(wave);
+    const rank = ranks.get(card.id) ?? 0;
+    const blocked = this.blockedReason(card, ranks, this.offerAt(wave, ranks));
+    const evo = blocked ? null : this.completes(card.id, ranks, this.evolvedBy(wave - 1));
+
+    this.fichaDe = cardId;
+    this.ficha.className = 'sim-ficha';
+    this.ficha.classList.toggle('is-hoja', hoja);
+    if (card.element) this.ficha.classList.add(`is-${card.element}`);
+    this.ficha.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'sim-ficha-head';
+    const name = document.createElement('strong');
+    name.textContent = card.name;
+    const kind = document.createElement('em');
+    kind.textContent = card.element ? ELEMENT_LABEL[card.element] : FAMILY_LABEL[card.family];
+    head.append(glyph(card.icon, 22), name, kind);
+    this.ficha.appendChild(head);
+
+    const list = document.createElement('div');
+    list.className = 'sim-ficha-rangos';
+    card.rankText.forEach((texto, i) => {
+      const r = i + 1;
+      const row = document.createElement('div');
+      row.className = 'sim-ficha-rango';
+      row.classList.toggle('is-held', r === rank);
+      row.classList.toggle('is-next', r === rank + 1 && !blocked);
+      const n = document.createElement('b');
+      n.textContent = ROMAN[r] ?? String(r);
+      const p = document.createElement('p');
+      p.textContent = texto;
+      row.append(n, p);
+      const estado = r === rank ? 'La llevas' : r === rank + 1 && !blocked ? 'Si la tomas' : '';
+      if (estado) {
+        const s = document.createElement('span');
+        s.textContent = estado;
+        p.append(s);
+      }
+      list.appendChild(row);
+    });
+    this.ficha.appendChild(list);
+
+    if (evo) {
+      const p = document.createElement('p');
+      p.className = 'sim-ficha-evo';
+      const b = document.createElement('b');
+      b.textContent = `Completa ${evo.name}`;
+      p.append(b, ` ${evo.description}`);
+      this.ficha.appendChild(p);
+    }
+    if (blocked) {
+      const p = document.createElement('p');
+      p.className = 'sim-ficha-aviso';
+      p.textContent = blocked;
+      this.ficha.appendChild(p);
+    }
+
+    if (hoja) {
+      const foot = document.createElement('div');
+      foot.className = 'sim-ficha-foot';
+      const no = document.createElement('button');
+      no.className = 'menu-btn subtle sim-ficha-cerrar';
+      no.textContent = 'Cerrar';
+      no.addEventListener('click', () => this.cierraFicha());
+      foot.appendChild(no);
+      if (!blocked) {
+        const si = document.createElement('button');
+        si.className = 'menu-btn sim-ficha-elegir';
+        si.textContent = `Elegir en la oleada ${wave}`;
+        si.addEventListener('click', () => this.take(card.id));
+        foot.appendChild(si);
+      }
+      this.ficha.appendChild(foot);
+      this.ficha.style.left = '';
+      this.ficha.style.top = '';
+      this.ficha.scrollTop = 0;
+    } else {
+      this.colocaFicha();
+    }
+  }
+
+  /** A la derecha de la ficha señalada, o a la izquierda si no cabe. */
+  private colocaFicha(): void {
+    if (!this.fichaDe || this.ficha.classList.contains('is-hoja')) return;
+    const t = this.tileOf(this.fichaDe)?.getBoundingClientRect();
+    if (!t) return;
+    const r = this.root.getBoundingClientRect();
+    const w = this.ficha.offsetWidth;
+    const h = this.ficha.offsetHeight;
+    let x = t.right + 10;
+    if (x + w > r.right - 8) x = t.left - 10 - w;
+    x = Math.min(r.right - 8 - w, Math.max(r.left + 8, x));
+    const y = Math.max(r.top + 8, Math.min(t.top, r.bottom - 8 - h));
+    this.ficha.style.left = `${x - r.left}px`;
+    this.ficha.style.top = `${y - r.top}px`;
+  }
+
+  /**
+   * Mide lo que ocupa cada carta en su peor caso: cualquier rango, y con el
+   * aviso más largo que le pueda tocar. Se montan todas a la vez y se leen
+   * después, así que el navegador sólo recoloca una vez.
+   */
+  private mideFichas(): void {
+    const banco = document.createElement('div');
+    banco.className = 'sim-banco';
+    const puestas: [string, HTMLElement][] = [];
+    for (const card of this.cards) {
+      const aviso = card.requires
+        ? `Necesitas ${this.rules.requirementText(card.requires)}`
+        : card.family === 'reliquia' ? 'Sin hueco de reliquia' : 'Solo reliquias';
+      const evos = this.evolutions.filter((e) => e.card === card.id || e.relic === card.id);
+      for (let rank = 0; rank < card.maxRank; rank++) {
+        for (const cara of [this.tileFace(card, rank, aviso, null), ...evos.map((e) => this.tileFace(card, rank, null, e))]) {
+          cara.classList.add('is-node');
+          banco.appendChild(cara);
+          puestas.push([card.id, cara]);
+        }
+      }
+    }
+    this.root.appendChild(banco);
+    this.altos.clear();
+    for (const [id, cara] of puestas) {
+      this.altos.set(id, Math.max(TILE_H, this.altos.get(id) ?? 0, cara.offsetHeight));
+    }
+    banco.remove();
+    this.layout = null;
   }
 
 
@@ -940,7 +1132,7 @@ export class DraftSimulator {
   /** Calcula dónde va cada ficha. Una vez por vida del Simulador. */
   private buildLayout(): TreeLayout {
     const depth = this.depths();
-    const at = new Map<string, { x: number; y: number }>();
+    const at = new Map<string, { x: number; y: number; h: number }>();
     const lane = new Map<string, string>();
     const lanesOut: TreeLayout['lanes'] = [];
 
@@ -985,11 +1177,12 @@ export class DraftSimulator {
           // parezca un árbol.
           const usado = trozo.length * TILE_W + (trozo.length - 1) * GAP_X;
           const left = x0 + (ancho - usado) / 2;
+          const alto = Math.max(...trozo.map((c) => this.altos.get(c.id) ?? TILE_H));
           trozo.forEach((c, k) => {
-            at.set(c.id, { x: left + k * (TILE_W + GAP_X), y });
+            at.set(c.id, { x: left + k * (TILE_W + GAP_X), y, h: alto });
             lane.set(c.id, lane0.key);
           });
-          y += TILE_H + GAP_Y;
+          y += alto + GAP_Y;
         }
       }
       const h = y - y0 - GAP_Y + 12;
@@ -1089,6 +1282,7 @@ export class DraftSimulator {
     this.treeCanvas.style.transform =
       `translate(${this.view.x}px, ${this.view.y}px) scale(${this.view.k})`;
     this.treeZoomLabel.textContent = `${Math.round(this.view.k * 100)} %`;
+    this.colocaFicha();
   }
 
   /**
@@ -1117,7 +1311,18 @@ export class DraftSimulator {
     const rank = ranks.get(card.id) ?? 0;
     const blocked = this.blockedReason(card, ranks, offer);
     const evo = blocked ? null : this.completes(card.id, ranks, evolved);
+    const tile = this.tileFace(card, rank, blocked, evo);
+    tile.addEventListener('click', () => {
+      // Con el dedo, tocar enseña la carta entera y se elige desde ahí: antes
+      // la cogía sin que se hubiera podido leer.
+      if (this.conDedo) this.abreFicha(card.id, true);
+      else if (!blocked) this.take(card.id);
+    });
+    return tile;
+  }
 
+  /** La ficha dibujada, sin nada que pulsar: la misma que se mide y que se ve. */
+  private tileFace(card: SimCard, rank: number, blocked: string | null, evo: SimEvolution | null): HTMLElement {
     const tile = document.createElement('button');
     tile.className = 'sim-card';
     tile.classList.toggle('is-blocked', blocked !== null);
@@ -1179,9 +1384,6 @@ export class DraftSimulator {
       tile.appendChild(tag);
     }
 
-    tile.addEventListener('click', () => {
-      if (!blocked) this.take(card.id);
-    });
     return tile;
   }
 
@@ -1449,12 +1651,15 @@ export class DraftSimulator {
   open(heroId?: string): void {
     if (heroId && this.heroes.some((h) => h.id === heroId)) this.heroId = heroId;
     this.root.classList.remove('is-hidden');
+    // Ahora sí se ve, y sólo a la vista se puede medir.
+    this.mideFichas();
     this.render();
     window.addEventListener('keydown', this.onKey, true);
   }
 
   private close(): void {
     window.removeEventListener('keydown', this.onKey, true);
+    this.cierraFicha();
     this.root.classList.add('is-hidden');
     this.onClose?.();
   }

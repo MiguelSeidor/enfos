@@ -751,7 +751,7 @@ export class Hud {
     this.downed = el('div', 'hud-downed is-hidden');
     this.downed.innerHTML =
       '<b>HÉROE CAÍDO</b><span class="hud-downed-count">--</span>' +
-      '<i>Reaparece en el Núcleo</i>';
+      '<i>Reaparece en el Núcleo</i><em>Mientras, puedes usar la tienda de sabotaje</em>';
     this.downedCount = new TextCell(this.downed.querySelector('.hud-downed-count')!);
     this.root.appendChild(this.downed);
 

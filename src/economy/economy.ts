@@ -156,7 +156,9 @@ export class EconomyModule implements GameModule {
    * could never open the counter they are standing at.
    */
   shopInRange(hero: HeroState | null): ShopKind | null {
-    if (!hero || !hero.alive) return null;
+    if (!hero) return null;
+    // Caído sólo queda lo que no pide estar en ningún sitio.
+    if (!hero.alive) return [...REMOTE_SHOPS][0] ?? null;
     const shops = this.shops[hero.team === 1 ? 1 : 0]!;
     for (const kind of ['hero', 'sabotage'] as ShopKind[]) {
       if (dist2(hero.pos, shops[kind]) <= SHOP_RANGE * SHOP_RANGE) return kind;
@@ -165,10 +167,16 @@ export class EconomyModule implements GameModule {
     return null;
   }
 
-  /** Whether this particular shop is usable from where the hero stands. */
+  /**
+   * Whether this particular shop is usable from where the hero stands.
+   *
+   * La de sabotaje, también con el héroe caído: mientras corre la cuenta atrás
+   * el jugador sigue ayudando a su equipo con monstruos y sabotajes.
+   */
   canUse(hero: HeroState | null, kind: ShopKind): boolean {
-    if (!hero || !hero.alive) return false;
+    if (!hero) return false;
     if (REMOTE_SHOPS.has(kind)) return true;
+    if (!hero.alive) return false;
     const shops = this.shops[hero.team === 1 ? 1 : 0]!;
     return dist2(hero.pos, shops[kind]) <= SHOP_RANGE * SHOP_RANGE;
   }

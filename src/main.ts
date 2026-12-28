@@ -636,7 +636,7 @@ async function main(): Promise<void> {
    */
   const beginSummon = (): void => {
     const h = gameplay?.match.playerHero;
-    if (!gameplay || !h || !h.alive) return;
+    if (!gameplay || !h) return;
     const wait = gameplay.sabotage.summonCooldownLeft(h.id);
     if (wait > 0) {
       engine.ctx.services.get(UiKey).notify(`Aún no puedes convocar, faltan ${Math.ceil(wait)} s`, 'warn');
@@ -695,7 +695,8 @@ async function main(): Promise<void> {
     update: () => {
       if (!aiming) return;
       const h = gameplay?.match.playerHero;
-      if (!h || !h.alive) {
+      // Una habilidad cae con el héroe; una convocatoria no lo necesita en pie.
+      if (!h || (!h.alive && aiming.kind !== 'summon')) {
         cancelAim();
         return;
       }
@@ -1578,8 +1579,9 @@ async function main(): Promise<void> {
     update: () => {
       if (!gameplay) return;
       const hero = gameplay.match.playerHero;
-      // Un héroe muerto no mira escaparates: la carta vuelve a sus órdenes.
-      if (shopRequested && (!hero || !hero.alive)) shopRequested = null;
+      // Caído no se compra en el mostrador del héroe, pero sabotear sí se puede:
+      // esa tienda se queda abierta y se puede abrir durante la cuenta atrás.
+      if (!hero || (!hero.alive && shopRequested === 'hero')) shopRequested = null;
       shopInReach = shopRequested !== null && gameplay.economy.canUse(hero, shopRequested);
       openShopKind = shopRequested;
     },
