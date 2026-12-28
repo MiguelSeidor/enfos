@@ -16,6 +16,8 @@ export const NOT_SHIPPED = [
   /^models\/.*\.png$/,
   // Los originales a tamaño completo. El juego pide siempre los `.png`.
   /^(icons|portraits)\/.*\.jpg$/,
+  // Los héroes de la portada anterior; ya no los pide nadie.
+  /^landing\/hero-(bulwark|oracle|talon|vesper).*\.jpg$/,
   // Apuntes nuestros: el juego no los lee y no hay por qué publicarlos.
   /\.md$/,
 ];

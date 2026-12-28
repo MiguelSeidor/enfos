@@ -568,6 +568,22 @@ a {
   padding: 0;
 }
 
+/* Son cinco: la foto de la interfaz ocupa dos filas y las dos notas que quedan
+   se apilan a su lado, que si no la rejilla dejaba un hueco vacío. */
+@media (min-width: 1001px) {
+  .pillar-tall {
+    grid-column: 1 / span 2;
+    grid-row: 2 / span 2;
+  }
+}
+
+/* A dos columnas la nota suelta se estira por lo mismo. */
+@media (min-width: 641px) and (max-width: 1000px) {
+  .pillar-note:nth-of-type(4) {
+    grid-column: span 2;
+  }
+}
+
 @media (max-width: 1000px) {
   .pillars {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -598,8 +614,14 @@ a {
 }
 
 .roster-title {
-  margin-bottom: 2rem;
+  margin-bottom: 0.8rem;
   max-width: 22ch;
+}
+
+.roster-lead {
+  margin: 0 0 2rem;
+  max-width: 60ch;
+  color: var(--text-dim);
 }
 
 .roster-rail {
