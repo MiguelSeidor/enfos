@@ -1294,8 +1294,8 @@ async function main(): Promise<void> {
               gameplay.abilities.pendingCast(h.id) === i,
             // Not enough mana is a different refusal from being on cooldown,
             // and the button has to say which.
-            disabled: h.mana < a.manaCost,
-            reason: `Necesitas ${Math.ceil(a.manaCost - h.mana)} de maná más`,
+            disabled: !h.alive || h.mana < a.manaCost,
+            reason: h.alive ? `Necesitas ${Math.ceil(a.manaCost - h.mana)} de maná más` : 'Tu héroe ha caído',
           });
         }
         // The player's own powers, in the same row as the kit.
@@ -1322,8 +1322,13 @@ async function main(): Promise<void> {
             cost: inv.cost,
             currency: 'gold',
             highlight: running,
-            disabled: inv.cooldownLeft > 0 || !inv.affordable,
-            reason: inv.cooldownLeft > 0 ? 'Aún no está lista' : 'Oro insuficiente',
+            // Con el héroe caído solo queda la tienda de sabotaje.
+            disabled: !h.alive || inv.cooldownLeft > 0 || !inv.affordable,
+            reason: !h.alive
+              ? 'Tu héroe ha caído'
+              : inv.cooldownLeft > 0
+                ? 'Aún no está lista'
+                : 'Oro insuficiente',
           });
         }
         // The yellow cross. Present always so the card's shape does not jump,

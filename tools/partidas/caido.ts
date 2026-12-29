@@ -70,10 +70,26 @@ for (const enLinea of [false, true]) {
   const oro = yo.gold;
   manda({ kind: 'buy', itemId: T1_STOCK[0]!.id });
   exige(yo.gold === oro && yo.items.length === 0, `${modo}: compra pertrechos estando caido`);
+  // Ni poderes ni habilidades: se niegan, no cobran y no quedan en espera.
+  yo.mana = yo.stats.maxMana;
+  for (const id of ['stopTime', 'trueSight'] as const) manda({ kind: 'invoke', id });
+  for (let index = 0; index < 4; index++) {
+    manda({ kind: 'cast', index, target: { kind: 'self' } });
+    manda({ kind: 'cast', index, target: { kind: 'point', pos: { x: yo.pos.x + 2, z: yo.pos.z } } });
+  }
+  const usados = (): string[] => [
+    ...p.g.invocations.status(yo.id).filter((i) => i.activeLeft > 0 || i.cooldownLeft > 0).map((i) => i.id),
+    ...p.g.abilities.abilitiesFor(yo.defId).filter((a) => p.g.abilities.cooldownLeft(yo.id, a.id) > 0).map((a) => a.id),
+  ];
+  exige(yo.gold === oro && usados().length === 0, `${modo}: caído usa ${usados().join(', ')}`);
   exige(!yo.alive && yo.health <= 0, `${modo}: comprar le ha devuelto vida`);
 
   for (let i = 0; i < 30 * 15 && !yo.alive; i++) p.engine.stepHeadless(1);
   exige(yo.alive, `${modo}: no vuelve`);
+  exige(usados().length === 0, `${modo}: al volver se dispara ${usados().join(', ')}`);
+  // Y en pie sí funcionan: sin esto, lo de arriba podría pasar por no medir nada.
+  manda({ kind: 'invoke', id: 'stopTime' });
+  exige(usados().includes('stopTime'), `${modo}: Parar el tiempo no funciona ni en pie`);
 }
 
 console.log(JSON.stringify({ fallos, hecho }));

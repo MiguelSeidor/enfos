@@ -118,6 +118,9 @@ export class InvocationModule implements GameModule {
   init(ctx: GameContext): void {
     this.ctx = ctx;
     this.economy = ctx.services.get(EconomyKey);
+    // Viven fuera de la clase: sin esto, una partida heredaba lo de la anterior.
+    siteFrozenUntil().clear();
+    trueSightUntil().clear();
   }
 
   saveState(): unknown {
