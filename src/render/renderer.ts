@@ -55,6 +55,7 @@ import {
   BlendFunction,
   EffectComposer,
   EffectPass,
+  FXAAEffect,
   RenderPass,
   SMAAEffect,
   SMAAPreset,
@@ -68,13 +69,14 @@ import { RenderKey, type RenderService } from '@/core/services';
 import { clamp, damp } from '@/core/mathx';
 import { LightRig, MOOD_AMBER_STORM, type MoodPreset } from './lighting';
 import { FittedShadow } from './shadows';
-import { installSoftShadows } from './softShadows';
+import { installPlainSky, installSoftShadows } from './softShadows';
 import { AtmosphereEffect } from './effects/atmosphere';
 import { FilmGradeEffect, SceneGradeEffect } from './effects/grade';
 import { HighlightShoulderEffect } from './effects/shoulder';
 import { SharpenEffect } from './effects/sharpen';
 import { OpaqueOutputEffect } from './effects/opaque';
 import { NO_MIRROR, fx, waterBodies, type WaterBody } from './fx';
+import { graphics } from './hardware';
 import { PlanarMirror } from './mirror';
 import { MistPass } from './mist';
 import { QualityGovernor, type QualityTier } from './governor';
@@ -106,6 +108,13 @@ interface QualitySettings {
   /** Luz ondulante del agua, y luz que atraviesa la piel. */
   caustics: boolean;
   skin: boolean;
+  /**
+   * El camino corto, para tarjetas integradas: neblina, color y revelado en una
+   * sola pasada, bordes suavizados en la última, y sombras y cielo leídos lo
+   * justo. La imagen es casi la misma; lo que se ahorra es recorrer la pantalla
+   * seis veces. No admite resplandor, que necesita la imagen a medio hacer.
+   */
+  short: boolean;
 }
 
 const QUALITY: Record<QualityTier, QualitySettings> = {
@@ -127,6 +136,7 @@ const QUALITY: Record<QualityTier, QualitySettings> = {
     mistSteps: 0,
     caustics: false,
     skin: false,
+    short: true,
   },
   medium: {
     shadowMapSize: 2048,
@@ -146,6 +156,7 @@ const QUALITY: Record<QualityTier, QualitySettings> = {
     mistSteps: 0,
     caustics: true,
     skin: true,
+    short: false,
   },
   high: {
     shadowMapSize: 3072,
@@ -165,6 +176,7 @@ const QUALITY: Record<QualityTier, QualitySettings> = {
     mistSteps: 12,
     caustics: true,
     skin: true,
+    short: false,
   },
   ultra: {
     shadowMapSize: 4096,
@@ -184,6 +196,7 @@ const QUALITY: Record<QualityTier, QualitySettings> = {
     mistSteps: 20,
     caustics: true,
     skin: true,
+    short: false,
   },
 };
 
@@ -210,14 +223,17 @@ export function isCoarsePointer(): boolean {
 /**
  * Quality tier to boot with on this device.
  *
- * Desktop keeps `high`, unchanged. A touch device starts lower because the
+ * A desktop with its own graphics card gets `high`. One that draws with the
+ * processor's gets what that can hold: see `hardware.ts`. A touch device starts
+ * lower because the
  * expensive parts of the frame are the ones it can least afford and least
  * shows off: AO and bloom are fill-rate bound, and at phone size the frame is
  * too small for either to read. The options screen overrides this and the
  * override is what persists, so this is only the first-run guess.
  */
 export function defaultQualityTier(): QualityTier {
-  if (!isCoarsePointer()) return 'high';
+  if (graphics.kind === 'software' || graphics.kind === 'basic') return 'low';
+  if (!isCoarsePointer()) return graphics.kind === 'integrated' ? 'medium' : 'high';
   // Tablets have the screen area and usually the thermal headroom for the
   // middle tier; a phone-sized viewport gets the cheap one.
   const shortSide = Math.min(window.innerWidth, window.innerHeight);
@@ -272,6 +288,10 @@ export class RenderModule implements GameModule {
   private smaa!: SMAAEffect;
   private sharpen!: SharpenEffect;
   private sharpenPass!: EffectPass;
+  /** Lo de las pasadas 2 y 3, en una. Ver `short`. */
+  private shortPass!: EffectPass;
+  private longPasses: EffectPass[] = [];
+  private fxaa!: FXAAEffect;
   private atmosphere!: AtmosphereEffect;
   private mist!: MistPass;
   private sceneGrade!: SceneGradeEffect;
@@ -308,6 +328,7 @@ export class RenderModule implements GameModule {
     private readonly camera: THREE.PerspectiveCamera,
   ) {
     installSoftShadows();
+    installPlainSky();
     // Set before any other module's init() runs, so every procedurally generated
     // texture is created with the tier's anisotropy already applied. This is the
     // only hook that reaches textures owned by other folders without touching
@@ -413,7 +434,8 @@ export class RenderModule implements GameModule {
     this.atmosphere.setSunDirection(this.lights.sunDirection);
     this.sceneGrade = new SceneGradeEffect();
     this.sceneGrade.apply(this.mood.grade);
-    this.composer.addPass(new EffectPass(this.camera, this.atmosphere, this.sceneGrade));
+    const linear = new EffectPass(this.camera, this.atmosphere, this.sceneGrade);
+    this.composer.addPass(linear);
 
     // ── Pass 3: HDR -> display ──
     // The threshold is above 1.0 on purpose. After the scene grade, a lit surface
@@ -461,9 +483,20 @@ export class RenderModule implements GameModule {
       darkness: 0.4,
     });
 
-    this.composer.addPass(
-      new EffectPass(this.camera, this.bloom, this.shoulder, tone, this.filmGrade, vignette),
+    const develop = new EffectPass(this.camera, this.bloom, this.shoulder, tone, this.filmGrade, vignette);
+    this.composer.addPass(develop);
+
+    // Los mismos efectos, encadenados sin parar en el resplandor.
+    this.shortPass = new EffectPass(
+      this.camera,
+      this.atmosphere,
+      this.sceneGrade,
+      this.shoulder,
+      tone,
+      this.filmGrade,
+      vignette,
     );
+    this.composer.addPass(this.shortPass);
 
     // ── Pass 4: AA on the finished LDR image ──
     // TAA was evaluated and rejected: this camera is damped rather than snapped,
@@ -473,7 +506,9 @@ export class RenderModule implements GameModule {
     // TAA handles worst — to fix shimmer that SMAA plus the fitted shadow snap
     // already remove.
     this.smaa = new SMAAEffect({ preset: SMAAPreset.HIGH });
-    this.composer.addPass(new EffectPass(this.camera, this.smaa));
+    const smaaPass = new EffectPass(this.camera, this.smaa);
+    this.composer.addPass(smaaPass);
+    this.longPasses = [linear, develop, smaaPass];
 
     // ── Pass 5: recover the detail SMAA softened ──
     this.sharpen = new SharpenEffect(QUALITY[this.tier].sharpen);
@@ -488,7 +523,9 @@ export class RenderModule implements GameModule {
     //     whether or not it is enabled. The sharpen pass above turns itself off
     //     on the low tier, which would leave nothing presenting to the screen.
     // A permanently enabled terminal pass fixes both.
-    this.composer.addPass(new EffectPass(this.camera, new OpaqueOutputEffect()));
+    // En el camino corto suaviza además los bordes, y ahorra otras tres pasadas.
+    this.fxaa = new FXAAEffect({ blendFunction: BlendFunction.DST });
+    this.composer.addPass(new EffectPass(this.camera, this.fxaa, new OpaqueOutputEffect()));
   }
 
   /**
@@ -539,11 +576,13 @@ export class RenderModule implements GameModule {
     // Each tier caps the ratio differently, so this fires on every tier change
     // on any display with scaling, and `resize` is where sizing lives.
     if (this.renderer.getPixelRatio() !== ratioBefore) this.resize(this.width, this.height);
-    this.shadow.configure(q.shadowMapSize, q.shadowRange, q.softShadows);
+    this.shadow.configure(q.shadowMapSize, q.shadowRange, q.softShadows, q.short);
+    this.lights.setPlainSky(q.short);
     this.applyAnisotropy(q.anisotropy);
     fx.relief.value = q.relief;
     fx.caustics.value = q.caustics ? 1 : 0;
     fx.skin.value = q.skin ? 1 : 0;
+    fx.lightBodies.value = q.short;
     this.mirrorScale = q.mirror;
     this.mist.configure(q.mist, q.mistSteps);
     this.atmosphere.mist = q.mist > 0 ? this.mist : null;
@@ -560,6 +599,9 @@ export class RenderModule implements GameModule {
     this.bloom.blendMode.blendFunction = q.bloom ? BlendFunction.SCREEN : BlendFunction.DST;
 
     this.smaa.applyPreset(q.smaa);
+    for (const pass of this.longPasses) pass.enabled = !q.short;
+    this.shortPass.enabled = q.short;
+    this.fxaa.blendMode.blendFunction = q.short ? BlendFunction.SRC : BlendFunction.DST;
 
     this.sharpen.amount = q.sharpen;
     this.sharpenPass.enabled = q.sharpen > 0;

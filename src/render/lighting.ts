@@ -253,6 +253,7 @@ export class LightRig {
   private readonly rimDirection = new THREE.Vector3();
   private readonly pmrem: THREE.PMREMGenerator;
   private envRT?: THREE.WebGLRenderTarget;
+  private plainSky = false;
   private mood: MoodPreset;
 
   constructor(
@@ -267,6 +268,8 @@ export class LightRig {
     this.sky = new Sky();
     this.sky.scale.setScalar(20000);
     this.sky.name = 'sky';
+    // three lo dibujaba el primero, entero, y luego el suelo lo tapaba casi todo.
+    this.sky.renderOrder = 11;
     scene.add(this.sky);
 
     this.key = new THREE.DirectionalLight(0xffffff, 1);
@@ -348,7 +351,23 @@ export class LightRig {
     parent?.add(this.sky);
 
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = this.mood.environmentIntensity;
+    this.applySky();
+  }
+
+  /**
+   * En los equipos justos el cielo se mira una vez por punto y no tres.
+   *
+   * Va en el signo de la intensidad, que three ya manda a todos los materiales:
+   * así se cambia en mitad de una partida sin recompilar nada. Lo lee
+   * `installPlainSky`.
+   */
+  setPlainSky(on: boolean): void {
+    this.plainSky = on;
+    this.applySky();
+  }
+
+  private applySky(): void {
+    this.scene.environmentIntensity = this.mood.environmentIntensity * (this.plainSky ? -1 : 1);
   }
 
   /**

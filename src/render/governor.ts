@@ -28,6 +28,8 @@ export interface Rung {
 }
 
 export const LADDER: readonly Rung[] = [
+  { tier: 'low', scale: 0.5 },
+  { tier: 'low', scale: 0.6 },
   { tier: 'low', scale: 0.7 },
   { tier: 'low', scale: 0.85 },
   { tier: 'low', scale: 1 },
@@ -41,6 +43,15 @@ const rungOf = (tier: QualityTier): number =>
 
 /** Imágenes que se miran antes de decidir. */
 const WINDOW = 90;
+/**
+ * Segundos que bastan para decidir aunque no haya tantas. A diez imágenes por
+ * segundo, reunir noventa eran nueve segundos de tirones por cada escalón.
+ */
+const WINDOW_SECONDS = 2;
+const WINDOW_LEAST = 12;
+/** Cuántos escalones se bajan de golpe según lo lejos que se esté de llegar. */
+const VERY_SLOW = 1 / 22;
+const CRAWLING = 1 / 12;
 /**
  * Segundos que se ignoran tras un cambio: al cambiar se recompilan sombreadores
  * y ese tirón no dice nada del nivel nuevo.
@@ -79,6 +90,7 @@ export class QualityGovernor {
   private ceiling: number;
   private at: number;
   private readonly deltas: number[] = [];
+  private gathered = 0;
   private sinceChange = 0;
   private clock = 0;
   private restUntil = 0;
@@ -116,13 +128,17 @@ export class QualityGovernor {
     this.sinceChange += dt;
     if (!this.enabled || dt <= 0 || this.sinceChange < SETTLE) {
       this.deltas.length = 0;
+      this.gathered = 0;
       return null;
     }
     this.deltas.push(dt);
-    if (this.deltas.length < WINDOW) return null;
+    this.gathered += dt;
+    const enough = this.gathered >= WINDOW_SECONDS && this.deltas.length >= WINDOW_LEAST;
+    if (this.deltas.length < WINDOW && !enough) return null;
     const sorted = [...this.deltas].sort((a, b) => a - b);
-    const median = sorted[WINDOW >> 1]!;
+    const median = sorted[sorted.length >> 1]!;
     this.deltas.length = 0;
+    this.gathered = 0;
     return this.decide(median);
   }
 
@@ -145,7 +161,8 @@ export class QualityGovernor {
       this.penalty[this.at] = Math.min(PENALTY_MAX, this.penalty[this.at]! * 2);
       this.blockedUntil[this.at] = this.clock + this.penalty[this.at]!;
       this.fall ??= { from: this.at, median };
-      return this.move(this.at - 1);
+      const drop = median > CRAWLING ? 3 : median > VERY_SLOW ? 2 : 1;
+      return this.move(Math.max(0, this.at - drop));
     }
     this.fall = null;
     const next = this.at + 1;
@@ -164,5 +181,6 @@ export class QualityGovernor {
   private settle(): void {
     this.sinceChange = 0;
     this.deltas.length = 0;
+    this.gathered = 0;
   }
 }

@@ -99,6 +99,8 @@ export class TerrainModule implements GameModule {
     this.ground.receiveShadow = true;
     this.ground.castShadow = false;
     this.ground.matrixAutoUpdate = false;
+    // Lo último de lo macizo: lo que tape una torre o un cuerpo no se pinta.
+    this.ground.renderOrder = 10;
     ctx.scene.add(this.ground);
 
     this.cliffs = new THREE.Mesh(this.buildCliffGeometry(), this.cliffMat.material);

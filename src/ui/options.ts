@@ -13,6 +13,7 @@
 
 import type { RenderService } from '@/core/services';
 import { TIERS, isTier } from '@/render/governor';
+import { graphics } from '@/render/hardware';
 import { defaultQualityTier, type QualityTier } from '@/render/renderer';
 import './options.css';
 
@@ -155,6 +156,11 @@ export class OptionsPanel {
     this.running = document.createElement('i');
     this.running.className = 'options-running';
     this.running.hidden = true;
+    if (graphics.name) {
+      const card = document.createElement('i');
+      card.textContent = `Este equipo dibuja con: ${graphics.kind === 'software' ? 'el procesador, sin tarjeta gráfica' : graphics.name}`;
+      quality.querySelector('.options-label')!.appendChild(card);
+    }
     quality.querySelector('.options-label')!.appendChild(this.running);
     body.append(
       quality,

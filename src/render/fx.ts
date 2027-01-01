@@ -17,6 +17,8 @@ export const fx = {
   relief: { value: 1 },
   /** Luz que atraviesa la piel, las hojas y el cristal. */
   skin: { value: 1 },
+  /** Monstruos con menos triángulos. Lo mira `units/unitView.ts`. */
+  lightBodies: { value: false },
   /** Filo de luz del cielo en el contorno de los cuerpos. */
   rim: { value: 0.5 },
   /** Luz ondulante del agua. */

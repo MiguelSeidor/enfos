@@ -225,6 +225,19 @@ body.is-usable:not(.is-targeting) canvas {
   opacity: 0.75;
 }
 
+.menu-slow {
+  max-width: 30rem;
+  margin: 0;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--ui-gold-bright);
+  border-radius: 4px;
+  background: rgba(20, 14, 8, 0.85);
+  color: var(--ui-text);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  text-align: center;
+}
+
 .menu-actions {
   display: flex;
   flex-direction: column;

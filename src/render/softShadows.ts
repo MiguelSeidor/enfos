@@ -32,6 +32,19 @@ const HELPERS = /* glsl */ `
 		return unpackRGBAToDepth( textureLod( map, uv, 0.0 ) );
 	}
 
+	float quickShadow( sampler2D map, vec2 size, vec3 at ) {
+		vec2 p = at.xy * size;
+		vec2 f = fract( p );
+		vec2 uv = ( floor( p ) + 0.5 ) / size;
+		vec3 d = vec3( 1.0 / size, 0.0 );
+		vec3 above = step( vec3( at.z ), vec3( shadowDepth( map, uv - d.xy ), shadowDepth( map, uv - d.zy ), shadowDepth( map, uv + vec2( d.x, - d.y ) ) ) );
+		vec3 level = step( vec3( at.z ), vec3( shadowDepth( map, uv - d.xz ), shadowDepth( map, uv ), shadowDepth( map, uv + d.xz ) ) );
+		vec3 below = step( vec3( at.z ), vec3( shadowDepth( map, uv + vec2( - d.x, d.y ) ), shadowDepth( map, uv + d.zy ), shadowDepth( map, uv + d.xy ) ) );
+		// Each row and column weighs what the point's own two-texel window covers of it.
+		vec3 wx = vec3( 1.0 - f.x, 1.0, f.x );
+		return dot( vec3( dot( above, wx ), dot( level, wx ), dot( below, wx ) ), vec3( 1.0 - f.y, 1.0, f.y ) ) * 0.25;
+	}
+
 	vec2 shadowTap( int i, float count, float turn ) {
 		float a = float( i ) * 2.39996323 + turn;
 		return sqrt( ( float( i ) + 0.5 ) / count ) * vec2( cos( a ), sin( a ) );
@@ -64,6 +77,37 @@ const HELPERS = /* glsl */ `
 	}
 `;
 
+/** Lo que se pone en `light.shadow.radius` para el filtro de nueve lecturas en vez de dieciséis. */
+export const QUICK_SHADOW = -1;
+
+/**
+ * El brillo del cielo con una lectura: la que ya se hace para la luz de ambiente.
+ *
+ * Con superficies tan mates como las de este mapa, lo que se refleja es casi lo
+ * mismo que lo que ilumina. Lo enciende `LightRig.setPlainSky`.
+ */
+export function installPlainSky(): void {
+  const chunks = THREE.ShaderChunk as Record<string, string>;
+  const source = chunks.envmap_physical_pars_fragment!;
+  if (source.includes('plainSky')) return;
+  const swap = (text: string, from: string, to: string): string => {
+    if (!text.includes(from)) throw new Error(`[cielo] three ya no contiene: ${from}`);
+    return text.replace(from, () => to);
+  };
+  let out = swap(source, '\tvec3 getIBLIrradiance(', '\tvec3 plainSky = vec3( 0.0 );\n\n\tvec3 getIBLIrradiance(');
+  out = swap(
+    out,
+    'return PI * envMapColor.rgb * envMapIntensity;',
+    'plainSky = envMapColor.rgb * abs( envMapIntensity );\n\t\t\treturn PI * plainSky;',
+  );
+  out = swap(
+    out,
+    '\t\t\tvec3 reflectVec = reflect( - viewDir, normal );',
+    '\t\t\tif ( envMapIntensity < 0.0 ) return plainSky;\n\n\t\t\tvec3 reflectVec = reflect( - viewDir, normal );',
+  );
+  chunks.envmap_physical_pars_fragment = out;
+}
+
 /** Antes de que se compile el primer material. */
 export function installSoftShadows(): void {
   const chunks = THREE.ShaderChunk as Record<string, string>;
@@ -95,7 +139,7 @@ export function installSoftShadows(): void {
 		if ( frustumTest ) {`,
   );
   const soft = '#elif defined( SHADOWMAP_TYPE_PCF_SOFT )\n';
-  out = swap(out, soft, `${soft}\n\t\t\tif ( shadowRadius >= 1.0 ) {\n\t\t\t\tshadow = contactShadow( shadowMap, shadowMapSize, shadowRadius, shadowCoord.xyz, slope );\n\t\t\t} else {\n`);
+  out = swap(out, soft, `${soft}\n\t\t\tif ( shadowRadius >= 1.0 ) {\n\t\t\t\tshadow = contactShadow( shadowMap, shadowMapSize, shadowRadius, shadowCoord.xyz, slope );\n\t\t\t} else if ( shadowRadius < 0.0 ) {\n\t\t\t\tshadow = quickShadow( shadowMap, shadowMapSize, shadowCoord.xyz );\n\t\t\t} else {\n`);
   const end = '\t\t#elif defined( SHADOWMAP_TYPE_VSM )';
   out = swap(out, end, `\t\t\t}\n\n${end}`);
   // Each group of four pixels shares what it found: four different samplings for

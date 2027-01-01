@@ -11,6 +11,7 @@
 
 import * as THREE from 'three';
 import { Engine, createMatchState, SIM_STEP } from '@/core/engine';
+import { NO_CARD_NOTICE, graphics, readGraphics } from '@/render/hardware';
 import { RenderModule } from '@/render/renderer';
 import { RtsCamera } from '@/render/camera';
 import {
@@ -126,6 +127,15 @@ async function main(): Promise<void> {
     alpha: false,
   });
   renderer.setSize(window.innerWidth, window.innerHeight, false);
+  // Antes que nadie pregunte por la calidad con la que empezar.
+  readGraphics(renderer.getContext());
+  // Sin tarjeta, sólo cargar ya tarda medio minuto: se dice desde el principio.
+  if (graphics.kind === 'software') {
+    const note = document.createElement('div');
+    note.id = 'boot-note';
+    note.textContent = NO_CARD_NOTICE;
+    boot.append(note);
+  }
 
   const scene = new THREE.Scene();
   const rtsCamera = new RtsCamera(window.innerWidth / window.innerHeight);

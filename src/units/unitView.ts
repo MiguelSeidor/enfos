@@ -25,6 +25,7 @@ import type { GameContext, GameModule, EntityId, HeroState, UnitState, VisualDes
 import { TerrainKey, UnitViewKey, type TerrainService, type UnitViewService } from '@/core/services';
 import { buildCharacter, getCharacter, type CharacterDef } from './catalog';
 import { HeroView } from './render/heroView';
+import { fx } from '@/render/fx';
 import { AuthoredView } from './render/authoredView';
 import { materialesPintados } from './render/skinPaint';
 import { CreepBatch, makeVatGeometry } from './render/creepBatch';
@@ -113,6 +114,8 @@ export class UnitViewModule implements GameModule {
   private readonly viewProjection = new THREE.Matrix4();
   private readonly probe = new THREE.Sphere(new THREE.Vector3(), 6);
   private frame = 0;
+  /** Lo último que se aplicó de `fx.lightBodies`. */
+  private light = false;
 
   init(ctx: GameContext): void {
     this.ctx = ctx;
@@ -205,6 +208,7 @@ export class UnitViewModule implements GameModule {
       // Lo que nace fuera de plano no se recoloca hasta unos fotogramas después
       // (ver `sync`): sin esto aparecería un instante en el centro del mapa.
       view.group.updateMatrixWorld(true);
+      view.setLight(this.light);
       record.view = view;
     } else if (def.kind === 'creep') {
       const batch = this.batchFor(def);
@@ -415,6 +419,10 @@ export class UnitViewModule implements GameModule {
     this.frustum.setFromProjectionMatrix(this.viewProjection);
     const tick = this.ctx.clock.tick;
     let batchesDirty = false;
+    if (this.light !== fx.lightBodies.value) {
+      this.light = fx.lightBodies.value;
+      for (const { view } of this.views.values()) if (view instanceof AuthoredView) view.setLight(this.light);
+    }
 
     for (const record of this.views.values()) {
       const unit = record.unit;

@@ -109,8 +109,46 @@ const BRICK = new THREE.Vector2(1.7, 0.85);
  */
 const FACET = 1.7;
 
+/** Lado de la tabla del ruido: se repite cada 256 celdas, más de lo que mide el mapa salvo en el grano fino. */
+const NOISE_RES = 256;
+
+let noiseTable: THREE.DataTexture | null = null;
+
+/**
+ * Los mismos números que daba `wHash21` en cada esquina, ya calculados.
+ *
+ * El suelo mira el ruido doce veces por punto, y cada una eran cuatro cuentas
+ * largas: con la calidad baja era lo más caro de toda la imagen. Leerlo de una
+ * tabla da el mismo dibujo.
+ */
+function noiseTexture(): THREE.DataTexture {
+  if (noiseTable) return noiseTable;
+  const f = Math.fround;
+  const fract = (v: number): number => f(v - Math.floor(v));
+  const data = new Uint8Array(NOISE_RES * NOISE_RES);
+  for (let j = 0; j < NOISE_RES; j++) {
+    for (let i = 0; i < NOISE_RES; i++) {
+      const x = i < NOISE_RES / 2 ? i : i - NOISE_RES;
+      const y = j < NOISE_RES / 2 ? j : j - NOISE_RES;
+      let px = fract(f(x * f(127.1)));
+      let py = fract(f(y * f(311.7)));
+      const d = f(f(px * f(px + f(34.23))) + f(py * f(py + f(34.23))));
+      px = f(px + d);
+      py = f(py + d);
+      data[j * NOISE_RES + i] = Math.round(fract(f(f(px * py) * f(95.4307))) * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, NOISE_RES, NOISE_RES, THREE.RedFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  noiseTable = tex;
+  return tex;
+}
+
 /** Shared GLSL: cheap value noise, for splat edges and the vegetation cap. */
 const NOISE_GLSL = /* glsl */ `
+uniform sampler2D uNoise;
 float wHash21(vec2 p){
   p = fract(p * vec2(127.1, 311.7));
   p += dot(p, p + 34.23);
@@ -120,11 +158,8 @@ float wNoise(vec2 p){
   vec2 i = floor(p);
   vec2 f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = wHash21(i);
-  float b = wHash21(i + vec2(1.0, 0.0));
-  float c = wHash21(i + vec2(0.0, 1.0));
-  float d = wHash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  // La tarjeta mezcla las cuatro esquinas ella sola al leer entre medias.
+  return textureLod(uNoise, (i + u + 0.5) / ${NOISE_RES.toFixed(1)}, 0.0).r;
 }
 float wFbm(vec2 p){
   return wNoise(p) * 0.6 + wNoise(p * 2.13 + 7.3) * 0.3 + wNoise(p * 4.7 + 1.9) * 0.1;
@@ -304,6 +339,7 @@ export function createGroundMaterial(
   material.onBeforeCompile = (shader) => {
     injectVaryings(shader);
 
+    shader.uniforms.uNoise = { value: noiseTexture() };
     shader.uniforms.uControl = { value: control };
     shader.uniforms.uTint = { value: tint };
     shader.uniforms.uGrass = { value: packColour(PALETTE.grass) };
@@ -555,7 +591,7 @@ export function createGroundMaterial(
       )
       .replace('#include <aomap_fragment>', AO_GLSL);
   };
-  material.customProgramCacheKey = () => 'terrain.ground.kaykit.v8';
+  material.customProgramCacheKey = () => 'terrain.ground.kaykit.v9';
 
   return {
     material,
@@ -596,6 +632,7 @@ export function createCliffMaterial(): CliffMaterialResult {
   material.onBeforeCompile = (shader) => {
     injectVaryings(shader);
 
+    shader.uniforms.uNoise = { value: noiseTexture() };
     shader.uniforms.uStone = { value: packColour(PALETTE.cliff) };
     shader.uniforms.uStoneDark = { value: packColour(PALETTE.cliffDark) };
     // Moss on stone is the weed accent, not the field base.
@@ -705,7 +742,7 @@ export function createCliffMaterial(): CliffMaterialResult {
       )
       .replace('#include <aomap_fragment>', AO_GLSL);
   };
-  material.customProgramCacheKey = () => 'terrain.cliff.kaykit.v3';
+  material.customProgramCacheKey = () => 'terrain.cliff.kaykit.v4';
 
   return {
     material,

@@ -11,6 +11,8 @@
  * worse than one that admits the state of the build.
  */
 
+import { NO_CARD_NOTICE, graphics } from '@/render/hardware';
+
 export interface MenuAction {
   id: string;
   label: string;
@@ -64,6 +66,15 @@ export class TitleScreen {
     foot.textContent = version;
 
     this.root.append(titleBox, rule, actions, foot);
+
+    // Así no hay calidad que valga: mejor decir cómo se arregla que dejar que
+    // parezca que el juego va mal.
+    if (graphics.kind === 'software') {
+      const slow = document.createElement('p');
+      slow.className = 'menu-slow';
+      slow.textContent = NO_CARD_NOTICE;
+      actions.before(slow);
+    }
   }
 
   on(id: string, handler: () => void): void {

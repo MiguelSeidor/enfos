@@ -33,6 +33,7 @@
  */
 
 import * as THREE from 'three';
+import { lightBodies } from './lightBodies';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CLIP_IDS, type ClipId } from '../anim/clips';
 import { shadeBody } from '@/art/bodyShading';
@@ -180,6 +181,8 @@ export const AUTHORED_MANIFEST: Record<string, AuthoredEntry> = {
 
 export interface AuthoredCharacter extends ImportedSource {
   materials: THREE.Material[];
+  /** Cada malla con su versión de menos triángulos. Ver `lightBodies.ts`. */
+  light?: ReadonlyMap<THREE.BufferGeometry, THREE.BufferGeometry>;
   /** Carried through to the view, which applies them after each mixer tick. */
   boneNudges?: { bone: string; axis: [number, number, number]; angle: number }[];
 }
@@ -417,7 +420,8 @@ export async function preloadAuthored(): Promise<void> {
           material.onBeforeCompile = shadeBody;
         }
 
-        loaded.set(id, { root, mesh: skinned, clips, materials, boneNudges: entry.boneNudges });
+        const light = await lightBodies(entry.url, root);
+        loaded.set(id, { root, mesh: skinned, clips, materials, boneNudges: entry.boneNudges, light });
       } catch (err) {
         if (!warned.has(id)) {
           warned.add(id);

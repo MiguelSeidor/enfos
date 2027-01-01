@@ -61,7 +61,12 @@ export class AuthoredView {
   private readonly paceOf = new Map<ClipId, number>();
   private readonly body: THREE.Object3D;
   private readonly bodyYaw: number;
-  private readonly skins: { mesh: THREE.SkinnedMesh; base: THREE.Material | THREE.Material[] }[] = [];
+  private readonly skins: {
+    mesh: THREE.SkinnedMesh;
+    base: THREE.Material | THREE.Material[];
+    full: THREE.BufferGeometry;
+    light: THREE.BufferGeometry;
+  }[] = [];
   private look: BodyLook = 'normal';
   private flash = 0;
   private recoil = 0;
@@ -110,7 +115,8 @@ export class AuthoredView {
         const suyo = (m: THREE.Material): THREE.Material => materials[source.materials.indexOf(m)] ?? m;
         s.material = Array.isArray(s.material) ? s.material.map(suyo) : suyo(s.material);
       }
-      this.skins.push({ mesh: s, base: s.material });
+      const full = s.geometry;
+      this.skins.push({ mesh: s, base: s.material, full, light: source.light?.get(full) ?? full });
       s.castShadow = true;
       s.receiveShadow = true;
       // Cull, but against a sphere with a lot of slack. The bind pose is a
@@ -344,6 +350,11 @@ export class AuthoredView {
     const measured = this.paceOf.get(this.currentId) ?? 0;
     const pace = measured > 0.05 ? measured : this.currentId === 'walk' ? 0.64 : 1.32;
     this.current.timeScale = THREE.MathUtils.clamp(speed / pace, 0.6, 3.2);
+  }
+
+  /** Con menos triángulos, para los equipos justos. Lo demás no cambia. */
+  setLight(on: boolean): void {
+    for (const skin of this.skins) skin.mesh.geometry = on ? skin.light : skin.full;
   }
 
   /** Con qué aspecto se pinta mientras no haya un destello de golpe encima. */
